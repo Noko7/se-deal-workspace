@@ -341,6 +341,9 @@ export function drLicensingIssues(doc: ProposalDoc, flows: DrFlow[]): string[] {
     issues.push(`Metro Availability is a two-site design; the deck labels all ${pairs} site pairs as Metro. Confirm each pair is Metro in Sizer.`);
   }
   const multi = multiSiteClusters(flows);
+  if (type === "metro" && multi.length) {
+    issues.push(`Metro Availability pairs two sites; ${multi.join(", ")} replicates with more than one cluster.`);
+  }
   if (multi.length && product === "CloudInfrastructure" && tier === "Starter") {
     issues.push(`${multi.join(", ")} replicates with more than one cluster. Multiple site DR requires NCI Pro or Ultimate.`);
   }

@@ -98,6 +98,10 @@ test("replication licensing follows the software options page", () => {
 test("a cluster replicating with two others is multi-site; a bidirectional pair is not", () => {
   assert.deepEqual(multiSiteClusters([{ source: "A", target: "B" }, { source: "B", target: "A" }] as never), []);
   assert.deepEqual(multiSiteClusters([{ source: "A", target: "C" }, { source: "B", target: "C" }] as never), ["C"]);
+  const doc = buildProposalDoc(parseSizerScenario(drExport()));
+  doc.drReplication = "metro";
+  const three = [{ source: "A", target: "C" }, { source: "B", target: "C" }] as never;
+  assert.match(drLicensingIssues(doc, three).join("\n"), /Metro Availability pairs two sites; C replicates with more than one cluster/);
 });
 
 test("catalog tiers and units match the software options page", () => {

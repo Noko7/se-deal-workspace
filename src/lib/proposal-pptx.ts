@@ -4,6 +4,7 @@ import {
   basePlatformLine,
   capacityRows,
   cpuSummary,
+  drPlanOf,
   formatPct,
   hardwareRollup,
   implementationPlanOf,
@@ -11,9 +12,13 @@ import {
   nodeCores,
   nodeRawStorageTB,
   optionComparison,
+  optionDifferences,
+  optionLayoutOf,
   proposalHelpers,
   purchasedProducts,
   recommendedOption,
+  replicationRequirement,
+  replicationTypeOf,
   storageSummary,
   type CurrentEnvironment,
   type HardwareOption,
@@ -27,8 +32,8 @@ import {
   osDistribution,
 } from "./proposal-environment";
 import { fmtRam } from "./sizer-format";
-import type { ProposalCluster, ProposalScenario } from "./sizer-import";
-import { isBasePlatform, LICENSE_CATALOG } from "./license-catalog";
+import { sizerLicenseParts, type ProposalCluster, type ProposalScenario } from "./sizer-import";
+import { isBasePlatform, LICENSE_CATALOG, licenseSkuCode, type LicenseProductKey } from "./license-catalog";
 import { drivesPerNode, emptyDriveSlots, platformSpecFor } from "./hardware-images";
 import type { ProductKey } from "./nutanix-icons";
 import { allLicensingPages, licensingPagesFor, PRODUCT_LICENSING, type ProductLicensing } from "./product-editions";
@@ -547,18 +552,168 @@ export async function exportProposalToPptx(
     // XC never interleave.
     addOptionComparison();
     for (const option of options) {
+      const layout = optionLayoutOf(option);
       addOptionDivider(option);
-      addSolutionSummary(option);
-      for (const cluster of option.scenario.clusters) addClusterSlide(option, cluster);
-      addNodeSpecSlides(option);
-      addBomSlide(option);
+      if (layout.differences) addOptionDifferences(option);
+      if (layout.summary) addSolutionSummary(option);
+      if (layout.clusters) for (const cluster of option.scenario.clusters) addClusterSlide(option, cluster);
+      if (layout.dr) addDrSlide(option);
+      if (layout.nodeSpecs) addNodeSpecSlides(option);
+      if (layout.bom) addBomSlide(option);
     }
   } else {
-    addSolutionSummary(recommended);
-    for (const cluster of recommended.scenario.clusters) addClusterSlide(recommended, cluster);
-    addDivider(nextPart(), "The platform", "Node specifications and the components that make up each build.");
-    addNodeSpecSlides(recommended);
-    addBomSlide(recommended);
+    const layout = optionLayoutOf(recommended);
+    if (layout.differences) addOptionDifferences(recommended);
+    if (layout.summary) addSolutionSummary(recommended);
+    if (layout.clusters) for (const cluster of recommended.scenario.clusters) addClusterSlide(recommended, cluster);
+    if (layout.dr) addDrSlide(recommended);
+    if (layout.nodeSpecs || layout.bom) {
+      addDivider(nextPart(), "The platform", "Node specifications and the components that make up each build.");
+      if (layout.nodeSpecs) addNodeSpecSlides(recommended);
+      if (layout.bom) addBomSlide(recommended);
+    }
+  }
+
+  // The option's pitch, SE-written differentiators, then the computed deltas
+  // against the recommended build. Skipped when there is nothing to say.
+  function addOptionDifferences(option: HardwareOption) {
+    const summary = option.summary?.trim() ?? "";
+    const items = [...(option.differences ?? []).map((d) => d.trim()).filter(Boolean), ...optionDifferences(doc, option)];
+    if (!summary && !items.length) return;
+    const slide = newSlide();
+    addChrome(
+      slide,
+      multiOption ? `${option.label}${option.recommended ? " · Recommended" : ""}` : "Solution",
+      option.recommended ? "Why this option" : "What's different",
+      option.recommended || !multiOption ? option.name : `${option.name}  ·  compared with ${recommended.label}`,
+    );
+    let top = BODY_TOP;
+    if (summary) {
+      slide.addText(summary, {
+        x: MARGIN,
+        y: top,
+        w: 10.4,
+        h: 0.9,
+        fontFace: NUTANIX_FONT.body,
+        fontSize: 13,
+        color: NUTANIX.ink,
+        lineSpacingMultiple: 1.2,
+        valign: "top",
+        fit: "shrink",
+      });
+      top += 1.06;
+    }
+    const shown = items.slice(0, 9);
+    if (!shown.length) return;
+    const PITCH = Math.min(0.62, (BODY_BOTTOM - top - 0.1) / shown.length);
+    shown.forEach((text, i) => {
+      const y = top + i * PITCH;
+      hairline(slide, MARGIN, y, 10.4, NUTANIX.mist);
+      slide.addText(String(i + 1).padStart(2, "0"), {
+        x: MARGIN,
+        y: y + 0.06,
+        w: 0.6,
+        h: PITCH - 0.12,
+        fontFace: NUTANIX_FONT.heading,
+        fontSize: 11,
+        bold: true,
+        color: NUTANIX.purple,
+        valign: "middle",
+      });
+      slide.addText(text, {
+        x: MARGIN + 0.7,
+        y: y + 0.06,
+        w: 9.7,
+        h: PITCH - 0.12,
+        fontFace: NUTANIX_FONT.body,
+        fontSize: 11.5,
+        color: NUTANIX.ink,
+        valign: "middle",
+        fit: "shrink",
+      });
+    });
+    hairline(slide, MARGIN, top + shown.length * PITCH, 10.4, NUTANIX.mist);
+  }
+
+  // One row per replication flow: source cluster, the replication link with its
+  // RPO, target cluster, then what the replicas carry. Skipped when Sizer
+  // modelled no DR for this option.
+  function addDrSlide(option: HardwareOption) {
+    const dr = option.scenario.dr;
+    if (!dr?.flows.length) return;
+    const MAX_FLOWS = 4;
+    const flows = dr.flows.slice(0, MAX_FLOWS);
+    const protectedVms = dr.flows.reduce((s, f) => s + f.vms, 0);
+    const slide = newSlide();
+    addChrome(
+      slide,
+      multiOption ? `${option.label} · Resilience` : "Resilience",
+      "Disaster Recovery and Replication",
+      `${dr.flows.length} replication ${dr.flows.length === 1 ? "flow" : "flows"} · ${fmtInt(protectedVms)} VMs protected`,
+    );
+
+    const FOOT_H = 0.62; // overhead line + source line
+    const pitch = Math.min(1.5, (BODY_BOTTOM - FOOT_H - BODY_TOP) / flows.length);
+    const boxW = 2.9;
+    const boxH = pitch - 0.26;
+    const linkX = MARGIN + boxW + 0.12;
+    const linkW = 2.86;
+    const targetX = linkX + linkW + 0.12;
+    const statsX = targetX + boxW + 0.3;
+    const statsW = MARGIN + CONTENT_W - statsX;
+    const base = basePlatformLine(doc);
+
+    const clusterBox = (x: number, y: number, kicker: string, name: string) => {
+      slide.addShape(SHAPE.rect, { x, y, w: boxW, h: boxH, fill: { color: TINT }, line: { color: NUTANIX.mist, width: 0.75 } });
+      slide.addText(kicker, { x: x + 0.18, y: y + 0.1, w: boxW - 0.36, h: 0.24, fontFace: NUTANIX_FONT.body, fontSize: 8, bold: true, color: NUTANIX.purple, charSpacing: 1.2, valign: "middle" });
+      slide.addText(name, { x: x + 0.18, y: y + 0.36, w: boxW - 0.36, h: boxH - 0.46, fontFace: NUTANIX_FONT.heading, fontSize: 14, bold: true, color: NUTANIX.ink, valign: "top", fit: "shrink" });
+    };
+
+    flows.forEach((f, i) => {
+      const y = BODY_TOP + i * pitch;
+      const plan = drPlanOf(doc, f);
+      const type = replicationTypeOf(plan.type);
+      const rpo = type.defaultRpo === "0" ? "RPO 0" : `RPO ${plan.rpo.trim() || type.defaultRpo}`;
+      clusterBox(MARGIN, y, "SOURCE", f.source);
+      clusterBox(targetX, y, "DR TARGET", f.target);
+
+      const midY = y + boxH / 2;
+      slide.addText(type.label, { x: linkX, y: midY - 0.42, w: linkW, h: 0.32, fontFace: NUTANIX_FONT.heading, fontSize: 11, bold: true, color: NUTANIX.ink, align: "center", valign: "bottom" });
+      slide.addShape(SHAPE.line, { x: linkX + 0.1, y: midY, w: linkW - 0.2, h: 0, line: { color: NUTANIX.purple, width: 1.5, endArrowType: "triangle" } });
+      slide.addText(rpo, { x: linkX, y: midY + 0.08, w: linkW, h: 0.3, fontFace: NUTANIX_FONT.body, fontSize: 10, bold: true, color: NUTANIX.purple, align: "center", valign: "top" });
+
+      const stats = [
+        `${fmtInt(f.vms)} VMs  ·  ${fmtInt(f.vCpus)} vCPU`,
+        `${fmtRam(f.ramGiB)} RAM  ·  ${tib(f.storageTiB)} protected`,
+        `Licensing: ${replicationRequirement(base, plan.type)}`,
+      ];
+      slide.addText(
+        stats.map((t, j) => ({ text: t, options: { breakLine: j < stats.length - 1, color: j < 2 ? NUTANIX.ink : NUTANIX.gray, fontSize: j < 2 ? 11 : 9 } })),
+        { x: statsX, y, w: statsW, h: boxH, fontFace: NUTANIX_FONT.body, valign: "middle", lineSpacingMultiple: 1.15, fit: "shrink" },
+      );
+    });
+
+    const footY = BODY_BOTTOM - FOOT_H;
+    const oh = dr.overhead;
+    const facts = [
+      ...(oh ? [`Capacity Sizer reserved for DR replicas: ${fmtInt(oh.cores)} physical cores · ${fmtRam(oh.ramGiB)} RAM · ${tib(oh.storageTiB)} storage`] : []),
+      ...(dr.localSnapshotWorkloads ? [`Local snapshots on ${fmtInt(dr.localSnapshotWorkloads)} workloads`] : []),
+      ...(dr.flows.length > MAX_FLOWS ? [`${dr.flows.length - MAX_FLOWS} more ${dr.flows.length - MAX_FLOWS === 1 ? "flow" : "flows"} in the sizing`] : []),
+    ];
+    hairline(slide, MARGIN, footY, CONTENT_W, NUTANIX.mist);
+    if (facts.length) {
+      slide.addText(facts.join("   ·   "), { x: MARGIN, y: footY + 0.06, w: CONTENT_W, h: 0.28, fontFace: NUTANIX_FONT.body, fontSize: 9.5, color: NUTANIX.ink, valign: "middle", fit: "shrink" });
+    }
+    slide.addText("Flows and replica capacity from the Nutanix Sizer export. Replication type and RPO are the design's targets; Sizer does not export them.", {
+      x: MARGIN,
+      y: footY + 0.34,
+      w: CONTENT_W,
+      h: 0.26,
+      fontFace: NUTANIX_FONT.body,
+      fontSize: 8.5,
+      color: NUTANIX.slate,
+      valign: "middle",
+    });
   }
 
   function addOptionDivider(option: HardwareOption) {
@@ -898,6 +1053,8 @@ export async function exportProposalToPptx(
     metrics.forEach((m, ri) => {
       const y = ROWS_TOP + ri * PITCH;
       hairline(slide, MARGIN, y, CONTENT_W, NUTANIX.line);
+      // Rows where the builds disagree carry the accent, so the eye lands on
+      // what actually separates them.
       slide.addText(m.label, {
         x: MARGIN,
         y: y + 0.06,
@@ -905,7 +1062,8 @@ export async function exportProposalToPptx(
         h: PITCH - 0.12,
         fontFace: NUTANIX_FONT.body,
         fontSize: 10,
-        color: NUTANIX.gray,
+        bold: m.differs,
+        color: m.differs ? NUTANIX.purple : NUTANIX.gray,
         valign: "middle",
       });
       m.values.forEach((v, ci) => {
@@ -1152,9 +1310,10 @@ export async function exportProposalToPptx(
     });
 
     if (cluster.license) {
+      const lic = sizerLicenseParts(cluster.license);
       const parts = [
-        `NCI ${cluster.license.edition}`,
-        cluster.license.cores ? `${fmtInt(cluster.license.cores)} cores` : null,
+        lic.product,
+        lic.qty,
         cluster.license.termMonths ? `${cluster.license.termMonths} months` : null,
       ].filter(Boolean);
       slide.addText(`Licensed: ${parts.join("  ·  ")}`, {
@@ -1928,9 +2087,10 @@ function licenseBomLines(doc: ProposalDoc, option: HardwareOption, recommended: 
   return ordered.map((l) => {
     const cat = LICENSE_CATALOG[l.product];
     const qty = l.unit === "cores" && l.qty === recCores ? optCores : l.qty;
+    const name = (PRODUCT_LICENSING as Partial<Record<LicenseProductKey, ProductLicensing>>)[l.product]?.name ?? cat.name ?? cat.label;
     return {
-      code: `SW-${cat.label.toUpperCase()}-${l.tier.toUpperCase()}`,
-      description: `${PRODUCT_LICENSING[l.product].name} ${l.tier} subscription, ${doc.licensing.termYears}-year term (${l.unit})`,
+      code: licenseSkuCode(l.product, l.tier),
+      description: `${name} ${l.tier} subscription, ${doc.licensing.termYears}-year term (${l.unit})`,
       qty,
       pending: true,
     };
@@ -1958,11 +2118,14 @@ function aggregateComponents(
     }
     // Licenses live in cblBudgetaryQuoteInfo -> captured on cluster.license
     if (kind === "software" && includeSizerLicense && cluster.license) {
-      const code = `SW-NCI-${cluster.license.edition.toUpperCase()}`;
+      const edge = Boolean(cluster.license.edge);
+      const code = edge
+        ? licenseSkuCode("EdgeInfrastructure", cluster.license.edition)
+        : `SW-NCI-${cluster.license.edition.toUpperCase()}`;
       const prev = map.get(code);
-      const qty = cluster.license.cores ?? 0;
+      const qty = (edge ? cluster.license.vms : cluster.license.cores) ?? 0;
       if (prev) prev.qty += qty;
-      else map.set(code, { code, description: `NCI ${cluster.license.edition} subscription (cores)`, qty });
+      else map.set(code, { code, description: `${edge ? "NCI-Edge" : "NCI"} ${cluster.license.edition} subscription (${edge ? "VMs" : "cores"})`, qty });
     }
   }
   return [...map.values()].sort((a, b) => a.code.localeCompare(b.code));

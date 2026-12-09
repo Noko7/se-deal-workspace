@@ -6,8 +6,8 @@ import { cssHex, NUTANIX } from "@/lib/nutanix-brand";
 import { drivesPerNode, emptyDriveSlots, hardwareImageFor, hardwareRearImageFor, platformSpecFor } from "@/lib/hardware-images";
 import { getProductIcon } from "@/lib/nutanix-icons";
 import { EDITION_TAGLINE, type EditionKey } from "@/lib/nci-editions";
-import { LICENSE_CATALOG } from "@/lib/license-catalog";
-import type { ProposalScenario } from "@/lib/sizer-import";
+import { LICENSE_CATALOG, licenseBlurb } from "@/lib/license-catalog";
+import { sizerLicenseParts, type ProposalScenario } from "@/lib/sizer-import";
 import {
   basePlatformLabel,
   basePlatformLine,
@@ -205,8 +205,8 @@ export function ProposalTwoPager({
   const base = basePlatformLine(doc);
   const baseLabel = basePlatformLabel(doc);
   const baseIsNci = !base || base.product === "CloudInfrastructure";
-  const baseTagline = base && base.product === "EUC"
-    ? "Full-stack platform for virtual desktops and apps."
+  const baseTagline = base && base.product !== "CloudInfrastructure"
+    ? `${licenseBlurb(base.product, base.tier)}.`
     : `${EDITION_TAGLINE[(base?.tier as EditionKey) ?? doc.meta.edition] ?? ""}.`;
   return (
     <>
@@ -761,8 +761,8 @@ export function ProposalBomPreview({ doc, scenario }: { doc: ProposalDoc; scenar
             </div>
             {c.license ? (
               <p className="mt-2 text-[11px] text-charcoal-500">
-                License: <span className="font-medium text-charcoal-700">NCI {c.license.edition}</span>
-                {c.license.cores ? ` · ${fmtInt(c.license.cores)} cores` : ""}
+                License: <span className="font-medium text-charcoal-700">{sizerLicenseParts(c.license).product}</span>
+                {sizerLicenseParts(c.license).qty ? ` · ${sizerLicenseParts(c.license).qty}` : ""}
                 {c.license.termMonths ? ` · ${c.license.termMonths} mo` : ""}
               </p>
             ) : null}

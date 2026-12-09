@@ -33,7 +33,7 @@ function buildTwoOptionDoc(): ProposalDoc {
   let doc = buildProposalDoc(buildSampleScenario("Imogen Hartwell"), "primary.json");
   doc = addHardwareOption(doc, buildSampleAlternateScenario("Imogen Hartwell"), "consolidated.json");
   // Exercise the add-on licensing pages too, not just the base platform.
-  doc.licensing.lines.push(newLicenseLine("NUS", { tier: "Ultimate", qty: 420 }));
+  doc.licensing.lines.push(newLicenseLine("NUS", { tier: "Pro", qty: 420 }));
   doc.licensing.lines.push(newLicenseLine("CloudManager", { tier: "Pro", qty: 544 }));
   return doc;
 }
@@ -284,7 +284,7 @@ test("software-scope licenses, NCM included, land on every option's Bill of Mate
 
   // One NCM and one NUS row per option's BOM.
   assert.equal(runs.filter((t) => t === "SW-NCM-PRO").length, 2, "NCM row missing from a BOM");
-  assert.equal(runs.filter((t) => t === "SW-NUS-ULTIMATE").length, 2, "NUS row missing from a BOM");
+  assert.equal(runs.filter((t) => t === "SW-NUS-PRO").length, 2, "NUS row missing from a BOM");
   // pptxgenjs writes table cells one run per word, so match on the joined text.
   assert.ok(runs.join("").includes("Nutanix Cloud Manager Pro subscription, 3-year term (cores)"));
 
@@ -304,28 +304,29 @@ test("an NCM line quantified to the cores follows each option, an unquantified o
   doc.licensing.lines.push(newLicenseLine("Database", { qty: 0 }));
   const runs = await renderDeckRuns(doc);
   assert.ok(runs.includes("SW-NCM-ULTIMATE"));
-  assert.ok(runs.includes("SW-NDB-STANDARD"));
+  assert.ok(runs.includes("SW-NDB-VCPU-ADD-ON"));
   assert.ok(runs.includes("TBD"), "a scoped but unquantified license should read TBD, not 0");
 });
 
-test("NCI and NCM capability pages carry the full Portfolio 2 editions content", async () => {
+test("NCI and NCM capability pages carry the software options page content", async () => {
   const doc = buildTwoOptionDoc();
   const text = (await renderDeckRuns(doc)).join("");
   for (const feature of [
-    "Heterogeneous clusters",
-    "Cache deduplication",
-    "Cloud storage (Amazon EBS attach for NC2 on AWS)",
+    "Heterogeneous Clusters",
+    "Cache Deduplication",
+    "Cloud Storage (Amazon EBS attach for NC2 on AWS)",
+    "Multicloud Snapshot Technology",
     "Metro Availability",
     "Credential Guard",
-    "App-centric local snapshots and restore",
-    "Overlay networking",
+    "App Centric local snapshots and restore",
+    "Overlay Networking",
     "Foundation Central",
     "Self-tuning with Machine Learning",
     "Regulatory Compliance",
   ]) {
     assert.ok(text.includes(feature), `capability matrix is missing "${feature}"`);
   }
-  assert.ok(text.includes("Adv. Replication add-on"), "named add-on licenses should be printed");
+  assert.ok(text.includes("Adv Replication add-on license"), "named add-on licenses should be printed");
 });
 
 // A small but complete environment, shaped the way parseSizerWorkbook returns

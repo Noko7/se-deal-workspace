@@ -4,33 +4,57 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Boxes, Check, ChevronDown, ClipboardCheck, Download, FileDown, FileJson, FileSpreadsheet, FileText, HelpCircle, ImagePlus, Layers, ListChecks, Pencil, Plus, Receipt, RefreshCw, Server, ShieldCheck, Sparkles, Star, Upload, X, ZoomIn, ZoomOut } from "lucide-react";
 import { EditableText } from "@/components/inline-edit";
-import { parseSizerScenario, type ProposalScenario } from "@/lib/sizer-import";
+import type { ProposalScenario } from "@/lib/sizer-import";
+import { parseOptionFile } from "@/lib/proposal-option-bundle";
 import {
   addHardwareOption,
   applyDealMode,
+  applyOptionManifests,
   buildConfigReview,
   buildProposalDoc,
+  basePlatformLine,
   configReviewOf,
+  drFlowKey,
+  drFlowsOf,
+  drLicensingIssues,
+  drPlanOf,
+  edgeLicensingIssues,
+  edgeVmCount,
   EXTERNAL_STORAGE_VENDORS,
   implementationPlanOf,
+  OPTION_SECTIONS,
   optionComparison,
+  optionDifferences,
+  optionLayoutOf,
   purchasedProducts,
   recommendedOption,
   removeHardwareOption,
+  replicationRequirement,
+  replicationTypeOf,
+  REPLICATION_TYPES,
   setEnvironment,
   setRecommendedOption,
+  vdiLicensingIssues,
   type CurrentEnvironment,
+  type DrFlowPlan,
+  type OptionManifest,
   type ProposalDoc,
+  type ReplicationType,
 } from "@/lib/proposal-doc";
+
+// previewOptionId value for the BOM tab's "A + B" view.
+const PREVIEW_ALL = "__all__";
+
+type UploadedOption = { scenario: ProposalScenario; sourceFile: string | null; manifest: OptionManifest | null };
 import { parseSizerWorkbook } from "@/lib/simple-sizer";
 import type { SizerSource } from "@/lib/simple-sizer-core";
-import { fmtInt, fmtRam } from "@/lib/sizer-format";
+import { fmtInt, fmtRam, fmtStorage } from "@/lib/sizer-format";
 import { buildSampleAlternateScenario, buildSampleScenario, SAMPLE_PROPOSAL_LABEL } from "@/lib/proposal-sample";
 import { exportProposalToPptx, type ProposalBrandImages, type ImgAsset } from "@/lib/proposal-pptx";
 import { hardwareImageFor, hardwareRearImageFor } from "@/lib/hardware-images";
 import { getProductIcon } from "@/lib/nutanix-icons";
 import { blankImplementationPhase, IMPLEMENTATION_MAX_PHASES, type EditionKey, type ImplementationPlan } from "@/lib/nci-editions";
-import { BASE_PLATFORMS, hasBrandIcon, isBasePlatform, LICENSE_CATALOG, LICENSE_PRODUCT_ORDER, licenseBlurb, newLicenseLine, type LicenseLine, type LicenseProductKey } from "@/lib/license-catalog";
+import { BASE_PLATFORMS, EDGE_LIMITS, EDGE_UNSUPPORTED_ADDONS, hasBrandIcon, isBasePlatform, LICENSE_CATALOG, LICENSE_PRODUCT_ORDER, licenseBlurb, licenseUnit, managerFor, newLicenseLine, VDI_UNSUPPORTED_ADDONS, type LicenseLine, type LicenseProductKey } from "@/lib/license-catalog";
 import { ProposalBomPreview, ProposalConfigReview, ProposalTwoPager } from "@/components/proposal-preview";
 import { Button } from "@/components/ui";
 
@@ -120,27 +144,40 @@ export function ProposalBuilder({ defaultSe }: { defaultSe: string }) {
   const addInput = useRef<HTMLInputElement>(null);
   const logoInput = useRef<HTMLInputElement>(null);
 
-  function loadScenarios(scenarios: { scenario: ProposalScenario; sourceFile: string | null }[]) {
+  // Append each upload as an option, then apply the details its bundle carried.
+  function addUploadedOptions(doc: ProposalDoc, uploads: UploadedOption[]): ProposalDoc {
+    const entries: { id: string; manifest: OptionManifest | null }[] = [];
+    let next = doc;
+    for (const u of uploads) {
+      next = addHardwareOption(next, u.scenario, u.sourceFile);
+      entries.push({ id: next.hardwareOptions[next.hardwareOptions.length - 1].id, manifest: u.manifest });
+    }
+    return applyOptionManifests(next, entries);
+  }
+
+  function loadScenarios(scenarios: UploadedOption[]) {
     if (!scenarios.length) return;
     let built = buildProposalDoc(scenarios[0].scenario, scenarios[0].sourceFile);
     if (!built.meta.preparedBy || built.meta.preparedBy === "Nutanix SE") {
       built.meta.preparedBy = defaultSe;
       built.review = buildConfigReview(built);
     }
-    for (const s of scenarios.slice(1)) built = addHardwareOption(built, s.scenario, s.sourceFile);
+    built = applyOptionManifests(built, [{ id: built.hardwareOptions[0].id, manifest: scenarios[0].manifest }]);
+    built = addUploadedOptions(built, scenarios.slice(1));
     setDoc(built);
     setPreviewOptionId(null);
     setError(null);
   }
 
-  // Parse every dropped file. Each valid Sizer export becomes one proposed
-  // hardware option, so an SE can compare an NX build against an OEM build (or a
-  // distributed build against a consolidated one) in a single deck.
+  // Parse every dropped file. Each valid Sizer export (raw, or wrapped in an
+  // option bundle with its own name, layout and differences) becomes one
+  // proposed hardware option, so an SE can compare an NX build against an OEM
+  // build (or a distributed build against a consolidated one) in a single deck.
   async function readSizerFiles(files: File[]): Promise<{
-    parsed: { scenario: ProposalScenario; sourceFile: string }[];
+    parsed: UploadedOption[];
     failures: { name: string; message: string }[];
   }> {
-    const parsed: { scenario: ProposalScenario; sourceFile: string }[] = [];
+    const parsed: UploadedOption[] = [];
     const failures: { name: string; message: string }[] = [];
     for (const file of files) {
       if (file.type && !/json/i.test(file.type) && !/\.json$/i.test(file.name)) {
@@ -148,7 +185,8 @@ export function ProposalBuilder({ defaultSe }: { defaultSe: string }) {
         continue;
       }
       try {
-        parsed.push({ scenario: parseSizerScenario(JSON.parse(await file.text())), sourceFile: file.name });
+        const { scenario, manifest } = parseOptionFile(JSON.parse(await file.text()));
+        parsed.push({ scenario, manifest, sourceFile: file.name });
       } catch (err) {
         failures.push({
           name: file.name,
@@ -188,12 +226,7 @@ export function ProposalBuilder({ defaultSe }: { defaultSe: string }) {
     }
 
     if (parsed.length) {
-      setDoc((d) => {
-        if (!d) return d;
-        let next = structuredCloneSafe(d);
-        for (const p of parsed) next = addHardwareOption(next, p.scenario, p.sourceFile);
-        return next;
-      });
+      setDoc((d) => (d ? addUploadedOptions(structuredCloneSafe(d), parsed) : d));
     }
     reportFailures(failures, parsed.length);
   }
@@ -372,8 +405,8 @@ export function ProposalBuilder({ defaultSe }: { defaultSe: string }) {
             <button
               onClick={() =>
                 loadScenarios([
-                  { scenario: buildSampleScenario(defaultSe), sourceFile: null },
-                  { scenario: buildSampleAlternateScenario(defaultSe), sourceFile: null },
+                  { scenario: buildSampleScenario(defaultSe), sourceFile: null, manifest: null },
+                  { scenario: buildSampleAlternateScenario(defaultSe), sourceFile: null, manifest: null },
                 ])
               }
               className={`inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-sm font-semibold text-iris-700 ring-1 ring-iris-200 hover:-translate-y-px hover:bg-iris-50 ${TACTILE}`}
@@ -423,6 +456,9 @@ export function ProposalBuilder({ defaultSe }: { defaultSe: string }) {
           <span className="mt-1 inline-flex items-center gap-1.5 text-xs font-semibold text-iris-600">
             <FileJson className="h-4 w-4" /> Accepts .json · drop several to compare hardware
           </span>
+          <span className="max-w-sm text-[11px] leading-relaxed text-charcoal-400">
+            Each file is one option. Wrap an export as {"{ \"option\": {…}, \"sizer\": {…} }"} to give it its own name, summary, differences and slide layout.
+          </span>
         </button>
       </div>
     );
@@ -431,6 +467,7 @@ export function ProposalBuilder({ defaultSe }: { defaultSe: string }) {
   // --- Builder ---------------------------------------------------------------
   // The option the BOM tab is showing. A stale id (after a removal) resolves
   // back to the recommended build rather than blanking the preview.
+  const previewAll = previewOptionId === PREVIEW_ALL && doc.hardwareOptions?.length > 1;
   const previewedOption =
     doc.hardwareOptions?.find((o) => o.id === previewOptionId) ?? recommendedOption(doc) ?? null;
 
@@ -603,6 +640,10 @@ export function ProposalBuilder({ defaultSe }: { defaultSe: string }) {
             </div>
           </Section>
 
+          <Section title="Disaster recovery" icon={<ShieldCheck className="h-4 w-4" />} defaultOpen>
+            <DrEditor doc={doc} patch={patch} />
+          </Section>
+
           <Section title="Software scope" icon={<Receipt className="h-4 w-4" />} defaultOpen>
             <LicensingEditor doc={doc} patch={patch} />
             <Field label="Support term" value={doc.meta.supportTerm} onChange={(v) => patch((d) => ((d.meta.supportTerm = v), d))} />
@@ -669,8 +710,21 @@ export function ProposalBuilder({ defaultSe }: { defaultSe: string }) {
                   place on screen once there is more than one to choose from. */}
               {tab === "bom" && doc.hardwareOptions?.length > 1 ? (
                 <div className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-charcoal-300 bg-white p-1 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewOptionId(PREVIEW_ALL)}
+                    aria-pressed={previewAll}
+                    title="Every option, one after another"
+                    className={`rounded-lg px-2.5 py-1 font-semibold ${TACTILE} ${
+                      previewAll ? "bg-iris-100 text-iris-700 ring-1 ring-iris-200" : "bg-transparent text-charcoal-600 hover:bg-charcoal-100"
+                    }`}
+                  >
+                    {doc.hardwareOptions.length === 2
+                      ? doc.hardwareOptions.map((o) => o.label.replace("Option ", "")).join(" + ")
+                      : "All options"}
+                  </button>
                   {doc.hardwareOptions.map((o) => {
-                    const active = previewedOption?.id === o.id;
+                    const active = !previewAll && previewedOption?.id === o.id;
                     return (
                       <button
                         key={o.id}
@@ -720,6 +774,23 @@ export function ProposalBuilder({ defaultSe }: { defaultSe: string }) {
                 <PreviewScaler zoom={zoom}>
                   <ProposalConfigReview doc={doc} logo={logo} editable patch={patch} />
                 </PreviewScaler>
+              </div>
+            ) : previewAll ? (
+              <div className="space-y-8">
+                {doc.hardwareOptions.map((o) => (
+                  <section key={o.id} className="space-y-3">
+                    <div className="flex items-baseline gap-2 border-b border-charcoal-200 pb-1.5">
+                      <h3 className="text-sm font-bold tracking-tight text-charcoal-900">{o.label}</h3>
+                      <span className="truncate text-xs text-charcoal-500">{o.name}</span>
+                      {o.recommended ? (
+                        <span className="ml-auto flex items-center gap-1 text-[11px] font-semibold text-iris-700">
+                          <Star className="h-3 w-3 fill-current text-iris-500" strokeWidth={1.75} /> Recommended
+                        </span>
+                      ) : null}
+                    </div>
+                    <ProposalBomPreview doc={doc} scenario={o.scenario} />
+                  </section>
+                ))}
               </div>
             ) : (
               <ProposalBomPreview doc={doc} scenario={previewedOption?.scenario} />
@@ -789,7 +860,7 @@ function PreviewScaler({ children, zoom = 1 }: { children: React.ReactNode; zoom
 
 // Concise, no-jargon steps for the upload screen's left column.
 const UPLOAD_STEPS: string[] = [
-  "In Sizer, set the licensing (NCI edition, NCI-C for external storage, or EUC) — this tool reads it from your export.",
+  "In Sizer, set the licensing (NCI edition, NCI-VDI or NCI-Edge) — this tool reads it from your export.",
   "Export the scenario as JSON: Actions → Export → JSON.",
   "Drop the file on the right, then review, edit inline, and export to PDF or PowerPoint.",
 ];
@@ -797,7 +868,7 @@ const UPLOAD_STEPS: string[] = [
 // A small "?" button that reveals plain, no-jargon usage steps. Closes on
 // Escape or an outside click, and is fully keyboard reachable.
 const HELP_STEPS: string[] = [
-  "In Sizer, size the scenario and set the correct Nutanix licensing (NCI edition, NCI-C for external storage, or EUC). This tool reads the licensing from your export, so set it there first.",
+  "In Sizer, size the scenario and set the correct Nutanix licensing (NCI edition, NCI-VDI or NCI-Edge). This tool reads the licensing from your export, so set it there first.",
   "Export the scenario as JSON: Actions, then Export, then JSON.",
   "Drag the JSON file onto this page, or click the upload area to browse.",
   "Review the 2-page brief and BOM deck, edit any text inline, then export to PDF or PowerPoint.",
@@ -973,6 +1044,79 @@ function ImplementationPlanEditor({ doc, patch }: { doc: ProposalDoc; patch: (u:
 // recommends, and drop the ones that did not make the cut. One option is always
 // recommended, and the last remaining option cannot be removed — a proposal has
 // to describe some hardware.
+// Per-option pitch, differentiators and deck layout. Uploaded option bundles
+// pre-fill these; the computed differences are read-only and always current.
+function OptionDetailsEditor({
+  doc,
+  optionId,
+  patch,
+}: {
+  doc: ProposalDoc;
+  optionId: string;
+  patch: (u: (d: ProposalDoc) => ProposalDoc) => void;
+}) {
+  const option = doc.hardwareOptions.find((o) => o.id === optionId);
+  if (!option) return null;
+  const layout = optionLayoutOf(option);
+  const computed = optionDifferences(doc, option);
+  const edit = (fn: (o: (typeof doc.hardwareOptions)[number]) => void) =>
+    patch((d) => {
+      const target = d.hardwareOptions.find((x) => x.id === optionId);
+      if (target) fn(target);
+      return d;
+    });
+
+  return (
+    <details className="group mt-2 border-t border-charcoal-100 pt-1.5">
+      <summary className="flex cursor-pointer list-none items-center gap-1 text-[11px] font-semibold text-charcoal-600 hover:text-iris-700">
+        <ChevronDown className="h-3 w-3 transition-transform group-open:rotate-180" />
+        Details, differences &amp; slides
+      </summary>
+      <div className="mt-2 space-y-2">
+        <textarea
+          value={option.summary ?? ""}
+          onChange={(e) => edit((o) => (o.summary = e.target.value))}
+          placeholder="Why propose this build (optional)"
+          aria-label={`${option.label} summary`}
+          rows={2}
+          className="w-full resize-y text-xs"
+        />
+        <textarea
+          value={(option.differences ?? []).join("\n")}
+          onChange={(e) => edit((o) => (o.differences = e.target.value.split("\n")))}
+          placeholder="Key differences, one per line (optional)"
+          aria-label={`${option.label} differences`}
+          rows={2}
+          className="w-full resize-y text-xs"
+        />
+        {computed.length ? (
+          <ul className="space-y-0.5 text-[10px] leading-snug text-charcoal-500">
+            {computed.map((c) => (
+              <li key={c}>· {c}</li>
+            ))}
+          </ul>
+        ) : null}
+        <div>
+          <p className="mb-1 text-[10px] font-bold uppercase tracking-wide text-charcoal-500">Slides in this option&apos;s section</p>
+          <div className="flex flex-wrap gap-1.5">
+            {OPTION_SECTIONS.map((s) => (
+              <button
+                key={s.key}
+                type="button"
+                aria-pressed={layout[s.key]}
+                onClick={() => edit((o) => (o.layout = { ...optionLayoutOf(o), [s.key]: !layout[s.key] }))}
+                className={toggleClass(layout[s.key])}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    </details>
+  );
+}
+
 function HardwareOptionsEditor({
   doc,
   patch,
@@ -1071,6 +1215,8 @@ function HardwareOptionsEditor({
                   </button>
                 </div>
               ) : null}
+
+              <OptionDetailsEditor doc={doc} optionId={o.id} patch={patch} />
             </div>
           );
         })}
@@ -1092,7 +1238,7 @@ function HardwareOptionsEditor({
               .filter((m) => m.label !== "Platform" && m.label !== "Node models")
               .map((m) => (
                 <div key={m.label} className="flex items-baseline gap-2 border-b border-charcoal-100 pb-1 last:border-0">
-                  <dt className="w-24 shrink-0 text-[10px] text-charcoal-500">{m.label}</dt>
+                  <dt className={`w-24 shrink-0 text-[10px] ${m.differs ? "font-semibold text-iris-700" : "text-charcoal-500"}`}>{m.label}</dt>
                   <dd className="flex min-w-0 flex-1 gap-2">
                     {m.values.map((v, i) => (
                       <span
@@ -1388,17 +1534,96 @@ function EnvironmentReadingSkeleton() {
   );
 }
 
+// Replication flows come from the DR replicas Sizer sized; the replication type
+// and RPO are the SE's call because the export carries neither.
+function DrEditor({ doc, patch }: { doc: ProposalDoc; patch: (u: (d: ProposalDoc) => ProposalDoc) => void }) {
+  const flows = drFlowsOf(doc);
+  const issues = drLicensingIssues(doc, flows);
+  const base = basePlatformLine(doc);
+  const setPlan = (key: string, plan: DrFlowPlan) => patch((d) => ((d.dr = { ...(d.dr ?? {}), [key]: plan }), d));
+
+  if (!flows.length) {
+    return (
+      <p className="text-[11px] leading-relaxed text-charcoal-500">
+        The Sizer export has no DR replicas, so the deck carries no replication slide. Add a DR target in Sizer to size replication.
+      </p>
+    );
+  }
+  return (
+    <div className="space-y-2">
+      {flows.map((f) => {
+        const key = drFlowKey(f);
+        const plan = drPlanOf(doc, f);
+        const type = replicationTypeOf(plan.type);
+        return (
+          <div key={key} className="rounded-xl border border-charcoal-200 bg-white p-2.5">
+            <p className="text-xs font-semibold text-charcoal-800">
+              {f.source} <span className="text-iris-500">→</span> {f.target}
+            </p>
+            <p className="mt-0.5 text-[11px] text-charcoal-500">
+              {fmtInt(f.vms)} VMs · {fmtInt(f.vCpus)} vCPU · {fmtRam(f.ramGiB)} RAM · {fmtStorage(f.storageTiB)} protected
+            </p>
+            <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+              <label className="space-y-0.5">
+                <span className="text-[10px] text-charcoal-500">Replication</span>
+                <select
+                  value={plan.type}
+                  onChange={(e) => {
+                    const next = replicationTypeOf(e.target.value as ReplicationType);
+                    setPlan(key, { type: next.key, rpo: next.defaultRpo });
+                  }}
+                  className="w-full text-xs"
+                >
+                  {REPLICATION_TYPES.map((t) => <option key={t.key} value={t.key}>{t.label} ({t.rpo})</option>)}
+                </select>
+              </label>
+              <label className="space-y-0.5">
+                <span className="text-[10px] text-charcoal-500">Target RPO</span>
+                <input
+                  value={plan.rpo}
+                  disabled={type.defaultRpo === "0"}
+                  onChange={(e) => setPlan(key, { ...plan, rpo: e.target.value })}
+                  className="w-full text-xs disabled:opacity-60"
+                />
+              </label>
+            </div>
+            <p className="mt-1 text-[10px] text-charcoal-400">Licensing: {replicationRequirement(base, plan.type)}</p>
+          </div>
+        );
+      })}
+      {issues.length ? (
+        <ul role="alert" className="space-y-1 rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] leading-snug text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+          {issues.map((issue) => <li key={issue}>{issue}</li>)}
+        </ul>
+      ) : null}
+      <p className="text-[10px] leading-relaxed text-charcoal-400">
+        Flows and capacity come from the DR replicas in the Sizer export. Sizer does not export replication type or RPO; set them here for the deck.
+      </p>
+    </div>
+  );
+}
+
 function LicensingEditor({ doc, patch }: { doc: ProposalDoc; patch: (u: (d: ProposalDoc) => ProposalDoc) => void }) {
   const lines = doc.licensing.lines;
   const baseLine = lines.find((l) => isBasePlatform(l.product)) ?? null;
   const addonLines = lines.filter((l) => !isBasePlatform(l.product));
 
+  const edgeBase = baseLine?.product === "EdgeInfrastructure";
+  const vdiBase = baseLine?.product === "EUC";
+  const edgeIssues = [...edgeLicensingIssues(doc), ...vdiLicensingIssues(doc)];
+
   const updateLine = (id: string, mut: (l: LicenseLine) => void) =>
     patch((d) => {
       const l = d.licensing.lines.find((x) => x.id === id);
       if (l) {
+        const before = l.qty;
         mut(l);
-        if (l.product === "CloudInfrastructure" || l.product === "ComputeInfrastructure") d.meta.edition = l.tier as EditionKey;
+        if (l.product === "CloudInfrastructure") d.meta.edition = l.tier as EditionKey;
+        // NCM-Edge is quoted at the same quantity as NCI-Edge.
+        if (l.product === "EdgeInfrastructure") {
+          const ncmEdge = d.licensing.lines.find((x) => x.product === "EdgeManager");
+          if (ncmEdge && ncmEdge.qty === before) ncmEdge.qty = l.qty;
+        }
       }
       return d;
     });
@@ -1407,21 +1632,39 @@ function LicensingEditor({ doc, patch }: { doc: ProposalDoc; patch: (u: (d: Prop
   const setTerm = (n: number) =>
     patch((d) => ((d.licensing.termYears = Math.max(1, Math.round(n) || 1)), d));
 
-  // Swap the base platform (NCI <-> EUC) in place, keeping the licensed quantity.
+  // Swap the base platform (NCI, NCI-VDI, NCI-Edge) in place, keeping the licensed quantity.
   const setBasePlatform = (product: LicenseProductKey) =>
     patch((d) => {
       const cat = LICENSE_CATALOG[product];
       const preferredTier = cat.tiers.includes("Pro") ? "Pro" : cat.tiers[cat.tiers.length - 1];
       const base = d.licensing.lines.find((l) => isBasePlatform(l.product));
+      // Moving between per-core, per-VM and per-user metering resets the
+      // quantity. Concurrent users are not in a Sizer export, so they start at 0.
+      const qtyFor = (unit: string) =>
+        unit === "VMs" ? edgeVmCount(d.scenario) : unit === "users" ? 0 : Math.round(d.scenario.totals.cores);
       if (base) {
         const keepTier = cat.tiers.includes(base.tier) ? base.tier : preferredTier;
+        const unit = licenseUnit(product, keepTier);
+        if (base.unit !== unit) base.qty = qtyFor(unit);
         base.product = product;
-        base.unit = cat.unit;
+        base.unit = unit;
         base.tier = keepTier;
       } else {
-        d.licensing.lines = [newLicenseLine(product, { tier: preferredTier }), ...d.licensing.lines];
+        d.licensing.lines = [newLicenseLine(product, { tier: preferredTier, qty: qtyFor(licenseUnit(product, preferredTier)) }), ...d.licensing.lines];
       }
-      if (product === "CloudInfrastructure" || product === "ComputeInfrastructure") {
+      // NCM follows the base: NCM-Edge on NCI-Edge, core-based NCM elsewhere.
+      const manager = managerFor(product);
+      const baseQty = d.licensing.lines.find((l) => isBasePlatform(l.product))?.qty ?? 0;
+      for (const l of d.licensing.lines) {
+        if ((l.product === "CloudManager" || l.product === "EdgeManager") && l.product !== manager) {
+          const mcat = LICENSE_CATALOG[manager];
+          l.product = manager;
+          l.unit = mcat.unit;
+          l.qty = baseQty;
+          if (!mcat.tiers.includes(l.tier)) l.tier = mcat.tiers[1] ?? mcat.tiers[0];
+        }
+      }
+      if (product === "CloudInfrastructure") {
         const t = d.licensing.lines.find((l) => l.product === product)?.tier;
         d.meta.edition = (t as EditionKey) ?? "Pro";
       }
@@ -1439,10 +1682,13 @@ function LicensingEditor({ doc, patch }: { doc: ProposalDoc; patch: (u: (d: Prop
         return d;
       }
       const base = d.licensing.lines.find((l) => isBasePlatform(l.product));
-      const qty = product === "CloudManager" ? (base?.qty ?? Math.round(d.scenario.totals.cores)) : 0;
+      const qty = product === "CloudManager" || product === "EdgeManager" ? (base?.qty ?? Math.round(d.scenario.totals.cores)) : 0;
       d.licensing.lines = [...d.licensing.lines, newLicenseLine(product, { qty })];
       return d;
     });
+
+  // The NCM chip offers whichever NCM variant pairs with the base platform.
+  const addonChoices = LICENSE_PRODUCT_ORDER.map((p) => (p === "CloudManager" ? managerFor(baseLine?.product) : p));
 
   return (
     <div className="rounded-2xl border border-charcoal-200 bg-charcoal-50/60 p-3.5">
@@ -1455,7 +1701,7 @@ function LicensingEditor({ doc, patch }: { doc: ProposalDoc; patch: (u: (d: Prop
         </label>
       </div>
 
-      {/* Base platform: NCI, NCI-C (external storage), or EUC (mutually exclusive). */}
+      {/* Base platform: NCI, NCI-VDI or NCI-Edge (mutually exclusive). */}
       <p className="mb-1 text-[11px] font-semibold text-charcoal-600">Base platform <span className="font-normal text-charcoal-400">(choose one)</span></p>
       <div className="mb-2 grid grid-cols-3 gap-2">
         {BASE_PLATFORMS.map((p) => {
@@ -1478,7 +1724,7 @@ function LicensingEditor({ doc, patch }: { doc: ProposalDoc; patch: (u: (d: Prop
           return (
             <div key={l.id} className={`rounded-xl border p-2.5 ${base ? "border-iris-200 bg-iris-50/60" : "border-charcoal-200 bg-white"}`}>
               <div className="flex items-center gap-2">
-                {/* Brand icon where one exists; EUC and NCI-C fall back to a text badge. */}
+                {/* Brand icon where one exists; NCI-VDI, NDL, Agent Gateway and Edge fall back to a text badge. */}
                 {hasBrandIcon(l.product) ? (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img src={getProductIcon(l.product, "Color", "abbreviated")} alt={cat.label} className="h-5 w-5 shrink-0 object-contain" />
@@ -1500,7 +1746,7 @@ function LicensingEditor({ doc, patch }: { doc: ProposalDoc; patch: (u: (d: Prop
               <div className="mt-1.5 grid grid-cols-2 gap-1.5">
                 <label className="space-y-0.5">
                   <span className="text-[10px] text-charcoal-500">Tier / edition</span>
-                  <select value={l.tier} onChange={(e) => updateLine(l.id, (x) => { x.tier = e.target.value; })} className="w-full text-xs">
+                  <select value={l.tier} onChange={(e) => updateLine(l.id, (x) => { x.tier = e.target.value; x.unit = licenseUnit(x.product, x.tier); })} className="w-full text-xs">
                     {cat.tiers.map((t) => <option key={t} value={t}>{t}</option>)}
                   </select>
                 </label>
@@ -1516,16 +1762,57 @@ function LicensingEditor({ doc, patch }: { doc: ProposalDoc; patch: (u: (d: Prop
 
       <p className="mb-1 mt-3 text-[11px] font-semibold text-charcoal-600">Add-on software <span className="font-normal text-charcoal-400">(tap to include)</span></p>
       <div className="flex flex-wrap gap-1.5">
-        {LICENSE_PRODUCT_ORDER.map((p) => {
+        {addonChoices.map((p) => {
           const added = addonLines.some((l) => l.product === p);
+          const unavailable = !added && ((edgeBase && EDGE_UNSUPPORTED_ADDONS.includes(p)) || (vdiBase && VDI_UNSUPPORTED_ADDONS.includes(p)));
           return (
-            <button key={p} type="button" onClick={() => toggleAddon(p)} aria-pressed={added} className={toggleClass(added)}>
+            <button
+              key={p}
+              type="button"
+              onClick={() => toggleAddon(p)}
+              aria-pressed={added}
+              disabled={unavailable}
+              title={unavailable ? `Not available with ${edgeBase ? "NCI-Edge" : "NCI-VDI"}` : undefined}
+              className={`${toggleClass(added)} disabled:cursor-not-allowed disabled:opacity-40`}
+            >
               {added ? <Check className="h-3 w-3 text-iris-500" /> : <span className="text-charcoal-400">+</span>}
               {LICENSE_CATALOG[p].label}
             </button>
           );
         })}
       </div>
+
+      {edgeBase ? (
+        <ul className="mt-3 space-y-0.5 rounded-xl border border-charcoal-200 bg-white p-2.5 text-[11px] leading-snug text-charcoal-500">
+          <li>· Licensed per VM, for clusters running up to {EDGE_LIMITS.maxVmsPerCluster} concurrently powered-on VMs.</li>
+          <li>
+            · Up to {EDGE_LIMITS.maxNodesPerCluster} nodes and {EDGE_LIMITS.maxVmsPerCluster} VMs per cluster, {EDGE_LIMITS.maxMemoryPerVmGiB} GB memory allocation per VM.
+          </li>
+          <li>· Term license, {EDGE_LIMITS.minTermMonths} months to 5 years, on a dedicated Edge cluster with no core-based licensing.</li>
+          <li>· {EDGE_LIMITS.includedNusTiBPerCluster} TiB of Unified Storage included per cluster; more is a per-TiB add-on.</li>
+          <li>· Nutanix system VMs (CVMs, PCVMs, FSVMs) need no license; non-Nutanix system VMs such as vSphere vCLS do.</li>
+          <li>· Disaster Recovery sites require separate licensing.</li>
+          <li>· No Cloud Native or Database Service add-ons. Advanced Replication and Security add-on features require Ultimate. No add-ons on NCI-Edge Pro.</li>
+        </ul>
+      ) : null}
+
+      {vdiBase ? (
+        <ul className="mt-3 space-y-0.5 rounded-xl border border-charcoal-200 bg-white p-2.5 text-[11px] leading-snug text-charcoal-500">
+          <li>· Licensed per user, on the peak number of concurrent user sessions.</li>
+          <li>· Term license, 6 months to 5 years, on a dedicated VDI cluster with no core-based licensing; no non-VDI workloads.</li>
+          <li>· Unified Storage built in (Starter 5 TiB, Pro 50 GB per user, Ultimate 100 GB per user), more as a per-TiB add-on.</li>
+          <li>· No additional license cost for the DR site. Public cloud use requires Ultimate.</li>
+          <li>· No Cloud Native or Database Service add-ons. Advanced Replication and Security add-on features require Ultimate. No add-ons on VDI Pro.</li>
+        </ul>
+      ) : null}
+
+      {edgeIssues.length ? (
+        <ul role="alert" className="mt-2 space-y-1 rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] leading-snug text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+          {edgeIssues.map((issue) => (
+            <li key={issue}>{issue}</li>
+          ))}
+        </ul>
+      ) : null}
 
       <p className="mt-2 text-[11px] text-charcoal-500">Scope only. Commercial pricing is handled in a separate quote.</p>
     </div>

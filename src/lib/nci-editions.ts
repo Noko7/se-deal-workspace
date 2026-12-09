@@ -1,8 +1,9 @@
 // Nutanix Cloud Infrastructure (NCI) software editions — Starter / Pro / Ultimate.
 //
-// The comparison matrix below is transcribed from the six "NCI Software
-// Editions" pages of the Portfolio 2 collateral and links back to the
-// authoritative source. Cell values:
+// The NCI and NCM matrices below are transcribed row for row from the "NCI
+// Software Editions" and "NCM Software Editions" tables on
+// nutanix.com/products/cloud-platform/software-options (the source of truth),
+// including its feature names, footnote markers and add-on wording. Cell values:
 //   true   -> included
 //   false  -> not available
 //   "addon"-> available via an add-on license
@@ -15,7 +16,7 @@ export const EDITIONS: EditionKey[] = ["Starter", "Pro", "Ultimate"];
 export const EDITION_TAGLINE: Record<EditionKey, string> = {
   Starter: "Core set of software functionality",
   Pro: "Rich data services, resilience and management features",
-  Ultimate: "The full suite of Nutanix software capabilities for complex infrastructure",
+  Ultimate: "The full suite of Nutanix software capabilities to tackle complex infrastructure challenges",
 };
 
 export const EDITION_IDEAL: Record<EditionKey, string> = {
@@ -28,103 +29,103 @@ export type Cell = boolean | "addon" | string;
 export type EditionRow = { feature: string; starter: Cell; pro: Cell; ultimate: Cell };
 export type EditionSection = { title: string; rows: EditionRow[] };
 
-// Named add-on licenses, as printed in the Portfolio 2 editions collateral.
-const ADV_REPLICATION = "Adv. Replication add-on";
-const SECURITY_ADDON = "Security add-on";
-const NDK_ADDON = "NDK add-on"; // Nutanix Data Services for Kubernetes
+// Named add-on licenses, worded as on the software options page.
+const ADV_REPLICATION = "Adv Replication add-on license";
+const SECURITY_ADDON = "Security add-on license";
+const NDK_ADDON = "Nutanix Data Services for Kubernetes add-on";
 
 export const NCI_EDITION_MATRIX: EditionSection[] = [
   {
     title: "Enterprise Data Services",
     rows: [
-      { feature: "Max cluster size", starter: "12 nodes", pro: ">12 nodes*", ultimate: ">12 nodes*" },
-      { feature: "Heterogeneous clusters", starter: true, pro: true, ultimate: true },
-      { feature: "VM-centric snapshots & clones", starter: true, pro: true, ultimate: true },
-      { feature: "Data tiering", starter: true, pro: true, ultimate: true },
-      { feature: "Online cluster grow / shrink", starter: true, pro: true, ultimate: true },
-      { feature: "Data path redundancy", starter: true, pro: true, ultimate: true },
+      { feature: "Max Cluster Size", starter: "12", pro: ">12*", ultimate: ">12*" },
+      { feature: "Heterogeneous Clusters", starter: true, pro: true, ultimate: true },
+      { feature: "VM-centric Snapshots & Clones", starter: true, pro: true, ultimate: true },
+      { feature: "Data Tiering", starter: true, pro: true, ultimate: true },
+      { feature: "Online Cluster Grow/Shrink", starter: true, pro: true, ultimate: true },
+      { feature: "Data Path Redundancy", starter: true, pro: true, ultimate: true },
       { feature: "Tunable Redundancy Factor", starter: "2", pro: "2 or 3", ultimate: "2 or 3" },
-      { feature: "Availability domains", starter: "Node", pro: "Node, Block, Rack", ultimate: "Node, Block, Rack" },
-      { feature: "Basic compression (LZ4), inline and post-process", starter: true, pro: true, ultimate: true },
-      { feature: "Deep compression (LZ4HC) for cold data", starter: true, pro: true, ultimate: true },
-      { feature: "Cache deduplication", starter: true, pro: true, ultimate: true },
-      { feature: "Capacity deduplication", starter: true, pro: true, ultimate: true },
+      { feature: "Availability Domains", starter: "Node", pro: "Node, Block, Rack", ultimate: "Node, Block, Rack" },
+      { feature: "Basic Compression (LZ4) - Inline and post process", starter: true, pro: true, ultimate: true },
+      { feature: "Deep Compression (LZ4HC) - Greater efficiency for cold data", starter: true, pro: true, ultimate: true },
+      { feature: "Cache Deduplication", starter: true, pro: true, ultimate: true },
+      { feature: "Capacity Deduplication", starter: true, pro: true, ultimate: true },
       { feature: "Erasure Coding (EC-X)", starter: false, pro: true, ultimate: true },
-      { feature: "VM-centric storage QoS", starter: false, pro: true, ultimate: true },
+      { feature: "VM Centric Storage QoS", starter: false, pro: true, ultimate: true },
       { feature: "VM Flash Mode", starter: false, pro: true, ultimate: true },
     ],
   },
   {
     title: "Consolidated Storage Services",
     rows: [
-      { feature: "Volume Groups, in-cluster VMs", starter: true, pro: true, ultimate: true },
-      { feature: "Volume Groups, external access", starter: "Nutanix backup only", pro: "Primary and backup", ultimate: "Primary and backup" },
-      { feature: "Files / Objects storage (included capacity)", starter: "1 TiB free", pro: "1 TiB free", ultimate: "1 TiB free" },
-      { feature: "Cloud storage (Amazon EBS attach for NC2 on AWS)", starter: false, pro: false, ultimate: true },
+      { feature: "Volume Groups - in-cluster VMs", starter: true, pro: true, ultimate: true },
+      { feature: "Volume Groups - external access", starter: "Backup of Nutanix only", pro: "Primary AND Backup Uses", ultimate: "Primary AND Backup Uses" },
+      { feature: "Files/Objects Storage (included capacity) ¹", starter: "1 TiB Free Capacity", pro: "1 TiB Free Capacity", ultimate: "1 TiB Free Capacity" },
+      { feature: "Cloud Storage (Amazon EBS attach for NC2 on AWS)", starter: false, pro: false, ultimate: true },
     ],
   },
   {
-    title: "Data Protection & Disaster Recovery",
+    title: "Data Protection and Disaster Recovery",
     rows: [
-      { feature: "Async replication (RPO 1 hr or greater)", starter: true, pro: true, ultimate: true },
-      { feature: "Application-consistent snapshots", starter: true, pro: true, ultimate: true },
-      { feature: "Self-service restore", starter: false, pro: true, ultimate: true },
-      { feature: "Multi-site DR (many-to-one, one-to-many, many-to-many)", starter: false, pro: ADV_REPLICATION, ultimate: true },
+      { feature: "Async Replication (RPO = 1 hr or greater)", starter: true, pro: true, ultimate: true },
+      { feature: "Application Consistent Snapshots", starter: true, pro: true, ultimate: true },
+      { feature: "Self-Service Restore", starter: false, pro: true, ultimate: true },
+      { feature: "Multicloud Snapshot Technology", starter: false, pro: true, ultimate: true },
+      { feature: "Multiple Site DR (many to one, one to many, many to many) ²", starter: false, pro: true, ultimate: true },
       { feature: "Metro Availability", starter: false, pro: ADV_REPLICATION, ultimate: true },
-      { feature: "Sync replication (RPO = 0)", starter: false, pro: ADV_REPLICATION, ultimate: true },
-      { feature: "NearSync replication (RPO 1 to 15 min)", starter: false, pro: ADV_REPLICATION, ultimate: true },
-      { feature: "Advanced orchestration with runbook automation", starter: false, pro: ADV_REPLICATION, ultimate: true },
+      { feature: "Sync Replication (RPO = 0)", starter: false, pro: ADV_REPLICATION, ultimate: true },
+      { feature: "NearSync Replication (RPO = 1-15 min)", starter: false, pro: ADV_REPLICATION, ultimate: true },
+      { feature: "Advanced Orchestration with Runbook Automation", starter: false, pro: ADV_REPLICATION, ultimate: true },
     ],
   },
   {
     title: "Security",
     rows: [
-      { feature: "Client authentication", starter: true, pro: true, ultimate: true },
-      { feature: "Cluster lockdown", starter: false, pro: true, ultimate: true },
-      { feature: "Data-at-rest encryption (software-based & SED)", starter: false, pro: true, ultimate: true },
-      { feature: "Native KMS", starter: false, pro: true, ultimate: true },
+      { feature: "Client Authentication", starter: true, pro: true, ultimate: true },
+      { feature: "Cluster Lockdown", starter: false, pro: true, ultimate: true },
+      { feature: "Data-at-Rest Encryption (Software-based & SED) ³", starter: false, pro: "Included**", ultimate: true },
+      { feature: "Native KMS ³", starter: false, pro: "Included**", ultimate: true },
     ],
   },
   {
     title: "Enterprise Compute",
     rows: [
-      { feature: "Nutanix AHV virtualization", starter: true, pro: true, ultimate: true },
+      { feature: "Nutanix AHV Virtualization", starter: true, pro: true, ultimate: true },
       { feature: "Credential Guard", starter: true, pro: true, ultimate: true },
-      { feature: "vGPU and GPU passthrough", starter: false, pro: true, ultimate: true },
-      { feature: "HA guaranteed failover", starter: false, pro: true, ultimate: true },
-      { feature: "Nutanix Kubernetes Platform (NKP)", starter: false, pro: "NKP Starter", ultimate: "NKP Starter" },
-      { feature: "VM-host affinity policies", starter: false, pro: true, ultimate: true },
-      { feature: "Advanced processor capability", starter: false, pro: true, ultimate: true },
-      { feature: "Automatic cluster placement", starter: false, pro: true, ultimate: true },
-      { feature: "VM:VM affinity", starter: false, pro: true, ultimate: true },
-      { feature: "Cross-cluster live migration", starter: false, pro: true, ultimate: true },
+      { feature: "vGPU and GPU Passthrough", starter: false, pro: true, ultimate: true },
+      { feature: "HA Guaranteed Failover", starter: false, pro: true, ultimate: true },
+      { feature: "Nutanix Kubernetes Platform ⁴", starter: false, pro: "NKP Starter", ultimate: "NKP Starter" },
+      { feature: "VM-Host Affinity Policies", starter: false, pro: true, ultimate: true },
+      { feature: "Advanced Processor Compatibility", starter: false, pro: true, ultimate: true },
+      { feature: "Automatic Cluster Placement", starter: false, pro: true, ultimate: true },
+      { feature: "VM:VM anti-affinity", starter: false, pro: true, ultimate: true },
+      { feature: "Cross-Cluster Live Migration", starter: false, pro: true, ultimate: true },
     ],
   },
   {
     title: "Data Services for Kubernetes",
     rows: [
-      { feature: "App-centric local snapshots and restore", starter: false, pro: NDK_ADDON, ultimate: NDK_ADDON },
-      { feature: "App-centric asynchronous DR (RPO > 1 hr)", starter: false, pro: NDK_ADDON, ultimate: NDK_ADDON },
+      { feature: "App Centric local snapshots and restore", starter: false, pro: NDK_ADDON, ultimate: NDK_ADDON },
+      { feature: "App Centric Asynchronous DR (RPO > 1 hr)", starter: false, pro: NDK_ADDON, ultimate: NDK_ADDON },
     ],
   },
   {
-    title: "Networking & Network Security",
+    title: "Networking and Network Security",
     rows: [
-      { feature: "Overlay networking", starter: false, pro: true, ultimate: true },
-      { feature: "Microsegmentation (Flow)", starter: false, pro: SECURITY_ADDON, ultimate: true },
-      { feature: "Nutanix Security Central", starter: false, pro: SECURITY_ADDON, ultimate: true },
+      { feature: "Overlay Networking", starter: false, pro: true, ultimate: true },
+      { feature: "Microsegmentation", starter: false, pro: SECURITY_ADDON, ultimate: true },
     ],
   },
   {
-    title: "Management & Analytics",
+    title: "Management and Analytics",
     rows: [
-      { feature: "Multi-cluster management with Prism Central", starter: true, pro: true, ultimate: true },
+      { feature: "Multi-Cluster management with Prism Central", starter: true, pro: true, ultimate: true },
       { feature: "Infrastructure management, monitoring and health", starter: true, pro: true, ultimate: true },
       { feature: "Enterprise authentication and RBAC", starter: true, pro: true, ultimate: true },
       { feature: "REST APIs", starter: true, pro: true, ultimate: true },
       { feature: "Comprehensive search", starter: true, pro: true, ultimate: true },
       { feature: "Insights", starter: true, pro: true, ultimate: true },
-      { feature: "Life Cycle Manager (LCM)", starter: true, pro: true, ultimate: true },
+      { feature: "LCM", starter: true, pro: true, ultimate: true },
       { feature: "Foundation", starter: true, pro: true, ultimate: true },
       { feature: "Foundation Central", starter: true, pro: true, ultimate: true },
     ],
@@ -132,37 +133,36 @@ export const NCI_EDITION_MATRIX: EditionSection[] = [
 ];
 
 export const NCI_EDITION_FOOTNOTE =
-  "* Refer to Nutanix Configuration Maximums on the Nutanix portal. NDK = Nutanix Data Services for Kubernetes.";
+  "* Refer to Nutanix Configuration Maximums on the Nutanix portal.  ** Included in Pro edition starting with NCI 7.3.  " +
+  "¹ Files/Objects storage included with NCI Starter does not include Data-at-Rest Encryption (Software-based and SED).  " +
+  "² Multisite with SyncRep/Metro/MST requires NCI Pro + Advanced Replication or NCI Ultimate. Multisite with Async/MST requires NCI Pro.  " +
+  "³ Encryption support is subject to export laws.  " +
+  "⁴ Nutanix Kubernetes Platform Pro and Ultimate can be purchased as add-on licenses to any NCI cluster.";
 
 export const NCI_EDITIONS_SOURCE = "https://www.nutanix.com/products/cloud-platform/software-options";
 
 // Nutanix Cloud Manager (NCM) software editions — Starter / Pro / Ultimate.
-// Transcribed from the three "NCM Software Editions" pages (Portfolio 2) so the deck
-// can mirror the NCI editions treatment for the management layer.
+// The page gives each NCM edition only an "Ideal for" line, so that line is the
+// ladder headline and there is no second descriptor.
 export const NCM_EDITION_TAGLINE: Record<EditionKey, string> = {
-  Starter: "Infrastructure AIOps and low-code automation",
-  Pro: "IaaS and cost governance across private and public clouds",
-  Ultimate: "Enterprise app automation, security, and governance",
-};
-
-export const NCM_EDITION_IDEAL: Record<EditionKey, string> = {
   Starter: "Infrastructure AIOps: monitoring, planning, rightsizing and low code automation",
-  Pro: "IaaS across private and public clouds, plus cost governance",
+  Pro: "IaaS across private clouds, plus cost governance",
   Ultimate: "Enterprise deployments, supporting complex app automation, security features and governance workflows",
 };
+
+export const NCM_EDITION_IDEAL: Record<EditionKey, string> = { Starter: "", Pro: "", Ultimate: "" };
 
 export const NCM_EDITION_MATRIX: EditionSection[] = [
   {
     title: "Intelligent Operations",
     rows: [
       { feature: "Reporting", starter: true, pro: true, ultimate: true },
-      { feature: "Customizable Dashboard", starter: true, pro: true, ultimate: true },
+      { feature: "Customizable dashboard", starter: true, pro: true, ultimate: true },
       { feature: "Capacity Forecast and Planning", starter: true, pro: true, ultimate: true },
       { feature: "Resource Inefficiency Detection and Right-sizing", starter: true, pro: true, ultimate: true },
-      { feature: "Support for ESXi on non-NCI environments", starter: true, pro: true, ultimate: true },
-      { feature: "Low-code / No-code Operations Automation", starter: true, pro: true, ultimate: true },
+      { feature: "Support for ESXi on non-NCI Environments", starter: true, pro: true, ultimate: true },
+      { feature: "Low-code/No-code Operations Automation", starter: true, pro: true, ultimate: true },
       { feature: "SQL Server Monitoring for IT Ops", starter: false, pro: true, ultimate: true },
-      { feature: "Application Discovery", starter: false, pro: true, ultimate: true },
       { feature: "Self-tuning with Machine Learning", starter: false, pro: true, ultimate: true },
     ],
   },
@@ -170,7 +170,6 @@ export const NCM_EDITION_MATRIX: EditionSection[] = [
     title: "Cost Governance",
     rows: [
       { feature: "Cost Metering for Private Cloud Resources", starter: false, pro: true, ultimate: true },
-      { feature: "Cloud Visibility and Optimization", starter: false, pro: true, ultimate: true },
       { feature: "Budgeting and Chargeback", starter: false, pro: true, ultimate: true },
     ],
   },

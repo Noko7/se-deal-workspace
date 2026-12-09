@@ -78,13 +78,24 @@ export type ProposalCluster = {
   };
   failover: { nMinus1: number | null; nMinus2: number | null }; // overall % at N-1 / N-2
   models: NodeModel[];
-  license: { edition: string; cores: number | null; termMonths: number | null } | null;
+  // NCI-Edge (SW-NCI-E-*) is metered per VM, so its quantity lands in `vms`
+  // and `cores` stays null.
+  license: { edition: string; cores: number | null; termMonths: number | null; edge?: boolean; vms?: number | null } | null;
   // Add-on subscriptions Sizer quoted alongside NCI (e.g. SW-NCM-PRO-PR).
   addOnLicenses?: SizerAddOnLicense[];
   externalStorage: ExternalStorageInfo | null;
 };
 
-export type SizerAddOnLicense = { product: "NCM" | "NUS" | "NDB" | "NKP"; edition: string; qty: number | null };
+// "NCM-E" is NCM-Edge (SW-NCM-E-*), metered per VM rather than per core.
+export type SizerAddOnLicense = { product: "NCM" | "NCM-E" | "NUS" | "NDB" | "NKP"; edition: string; qty: number | null };
+
+/** "NCI Pro" / "NCI-Edge Pro" plus its quantity, e.g. "96 cores" or "20 VMs". */
+export function sizerLicenseParts(license: NonNullable<ProposalCluster["license"]>): { product: string; qty: string | null } {
+  if (license.edge) {
+    return { product: `NCI-Edge ${license.edition}`, qty: license.vms ? `${license.vms.toLocaleString("en-US")} VMs` : null };
+  }
+  return { product: `NCI ${license.edition}`, qty: license.cores ? `${license.cores.toLocaleString("en-US")} cores` : null };
+}
 
 export type ProposalScenario = {
   source: "nutanix_sizer";
@@ -112,6 +123,29 @@ export type ProposalScenario = {
   clusters: ProposalCluster[];
   // First external storage array detected across clusters, if the build uses one.
   externalStorage: ExternalStorageInfo | null;
+  // Replication Sizer modelled. Optional so scenarios built before it existed
+  // still load; null when the export models no DR.
+  dr?: SizerDr | null;
+};
+
+// One replication direction between two clusters, rolled up from the DR replica
+// workloads Sizer places on the target cluster. Sizer does not export an RPO or
+// replication type, so the flow carries only what was sized.
+export type DrFlow = {
+  source: string; // cluster the protected VMs run on
+  target: string; // cluster holding the replicas
+  vms: number;
+  vCpus: number;
+  ramGiB: number;
+  storageTiB: number; // protected data, as Sizer sized the replica
+};
+
+export type SizerDr = {
+  flows: DrFlow[];
+  // Capacity Sizer reserved for DR replicas across the scenario. Cores are
+  // physical cores where Sizer reports them (its plain "cores" figure is larger).
+  overhead: { cores: number; ramGiB: number; storageTiB: number } | null;
+  localSnapshotWorkloads: number; // workloads with local snapshots enabled
 };
 
 // --- low-level guards --------------------------------------------------------
@@ -359,13 +393,19 @@ function parseLicense(cblInfo: unknown[]): ProposalCluster["license"] {
     const sw = comps.find((c) => /^SW-NCI/i.test(c.code));
     if (!sw) continue;
     const term = comps.find((c) => /Term-Months/i.test(c.code) || /Term in months/i.test(c.description));
-    return { edition: editionFromSku(sw.code) ?? "NCI", cores: sw.totalQty, termMonths: term?.totalQty ?? null };
+    const edition = editionFromSku(sw.code) ?? "NCI";
+    const termMonths = term?.totalQty ?? null;
+    if (EDGE_SKU.test(sw.code)) return { edition, cores: null, termMonths, edge: true, vms: sw.totalQty };
+    return { edition, cores: sw.totalQty, termMonths };
   }
   return null;
 }
 
+// NCI-Edge / NCM-Edge SKUs: SW-NCI-E-[EDITION]-[SUPPORT], SW-NCM-E-...
+const EDGE_SKU = /^SW-NC[IM]-E-/i;
+
 function editionFromSku(code: string): string | null {
-  const tier = code.replace(/^SW-[A-Z]+-/i, "");
+  const tier = code.replace(/^SW-[A-Z]+-(E-)?/i, "");
   if (/^ULT/i.test(tier)) return "Ultimate";
   if (/^PRO/i.test(tier)) return "Pro";
   if (/^(STARTER|STR)/i.test(tier)) return "Starter";
@@ -383,7 +423,8 @@ function parseAddOnLicenses(cblInfo: unknown[]): SizerAddOnLicense[] {
     for (const c of parseComponents(asArr(q.components))) {
       const m = c.code.match(/^SW-(NCM|NUS|NDB|NKP)-/i);
       if (!m) continue;
-      out.push({ product: m[1].toUpperCase() as SizerAddOnLicense["product"], edition: editionFromSku(c.code) ?? "", qty: c.totalQty });
+      const product = EDGE_SKU.test(c.code) ? "NCM-E" : (m[1].toUpperCase() as SizerAddOnLicense["product"]);
+      out.push({ product, edition: editionFromSku(c.code) ?? "", qty: c.totalQty });
     }
   }
   return out;
@@ -462,6 +503,45 @@ function parseCluster(raw: unknown): ProposalCluster | null {
   };
 }
 
+const TIB_IN_GIB = 1024;
+
+// DR replicas are "dependent" workloads Sizer adds to the target cluster
+// (tagDisplayName "DR"), each naming the cluster its parent runs on.
+function parseDr(sizing: Record<string, unknown>): SizerDr | null {
+  const wr = isObj(sizing.workloadsRawData) ? sizing.workloadsRawData : {};
+  const workloads = asArr(wr.workloads).filter(isObj);
+  const byFlow = new Map<string, DrFlow>();
+  for (const w of workloads) {
+    if (w.isDependentWorkload !== true) continue;
+    const source = strOf(w.parentClusterName);
+    const target = strOf(w.clusterName);
+    if (!source || !target || source === target) continue;
+    const key = `${source}\u0000${target}`;
+    const flow = byFlow.get(key) ?? { source, target, vms: 0, vCpus: 0, ramGiB: 0, storageTiB: 0 };
+    const vms = numOf(w.numberOfVMs) ?? numOf(w.vmCount) ?? 1;
+    const tibOf = (v: unknown) => (isObj(v) ? (numOf(v.value) ?? 0) : 0);
+    flow.vms += vms;
+    flow.vCpus += (numOf(w.vCpus) ?? 0) * vms;
+    flow.ramGiB += tibOf(w.ram) * TIB_IN_GIB;
+    flow.storageTiB += Math.max(tibOf(w.ssd), tibOf(w.hdd));
+    byFlow.set(key, flow);
+  }
+  const localSnapshotWorkloads = workloads.filter((w) => w.isDependentWorkload !== true && w.localSnapshot === "Yes").length;
+  if (!byFlow.size) return null;
+
+  const stats = isObj(sizing.statsData) ? sizing.statsData : {};
+  const oh = isObj(stats.disasterRecoveryOverhead) ? stats.disasterRecoveryOverhead : null;
+  const abs = (v: unknown) => (isObj(v) ? Math.abs(numOf(v.value) ?? 0) : 0);
+  return {
+    flows: [...byFlow.values()].sort((a, b) => b.vms - a.vms),
+    // Sizer reports the reservation as negative headroom.
+    overhead: oh
+      ? { cores: abs(isObj(oh.physicalCores) ? oh.physicalCores : oh.cores), ramGiB: abs(oh.ram) * TIB_IN_GIB, storageTiB: abs(oh.ssd) + abs(oh.hdd) }
+      : null,
+    localSnapshotWorkloads,
+  };
+}
+
 /** Parse a raw Nutanix Sizer JSON export into a curated ProposalScenario. */
 export function parseSizerScenario(raw: unknown): ProposalScenario {
   if (!isObj(raw) || !Array.isArray(raw.clusters) || !isObj(raw.scenario)) {
@@ -510,5 +590,6 @@ export function parseSizerScenario(raw: unknown): ProposalScenario {
     },
     clusters,
     externalStorage: clusters.find((c) => c.externalStorage)?.externalStorage ?? null,
+    dr: parseDr(sizing),
   };
 }

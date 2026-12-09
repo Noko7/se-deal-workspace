@@ -1,7 +1,17 @@
-import type { NodeModel, ProposalCluster, ProposalScenario, SizerAddOnLicense } from "@/lib/sizer-import";
+import type { DrFlow, NodeModel, ProposalCluster, ProposalScenario, SizerAddOnLicense } from "@/lib/sizer-import";
 import type { ParsedEnvironment } from "@/lib/simple-sizer-core";
 import { blankImplementationPlan, editionFromLicense, type EditionKey, type ImplementationPlan } from "@/lib/nci-editions";
-import { isBasePlatform, LICENSE_CATALOG, newLicenseLine, type LicenseLine, type LicenseProductKey } from "@/lib/license-catalog";
+import {
+  EDGE_LIMITS,
+  EDGE_UNSUPPORTED_ADDONS,
+  isBasePlatform,
+  LICENSE_CATALOG,
+  managerFor,
+  newLicenseLine,
+  VDI_UNSUPPORTED_ADDONS,
+  type LicenseLine,
+  type LicenseProductKey,
+} from "@/lib/license-catalog";
 import type { ProductKey } from "@/lib/nutanix-icons";
 
 export type { LicenseLine } from "@/lib/license-catalog";
@@ -63,6 +73,38 @@ export type HardwareOption = {
   sourceFile: string | null; // the uploaded filename, for provenance
   recommended: boolean;
   scenario: ProposalScenario;
+  // Optional so docs built before these existed still render.
+  summary?: string; // one-paragraph pitch for this build
+  differences?: string[]; // SE-written differentiators, shown ahead of computed ones
+  layout?: OptionLayout; // which slides this option's deck section includes
+};
+
+// The slides an option's deck section is built from, in deck order.
+export type OptionSectionKey = "differences" | "summary" | "clusters" | "dr" | "nodeSpecs" | "bom";
+export type OptionLayout = Record<OptionSectionKey, boolean>;
+export const OPTION_SECTIONS: { key: OptionSectionKey; label: string }[] = [
+  { key: "differences", label: "What's different" },
+  { key: "summary", label: "Solution summary" },
+  { key: "clusters", label: "Cluster slides" },
+  { key: "dr", label: "Disaster recovery" },
+  { key: "nodeSpecs", label: "Node specs" },
+  { key: "bom", label: "Bill of Materials" },
+];
+export const DEFAULT_OPTION_LAYOUT: OptionLayout = { differences: true, summary: true, clusters: true, dr: true, nodeSpecs: true, bom: true };
+
+export function optionLayoutOf(option: HardwareOption): OptionLayout {
+  return { ...DEFAULT_OPTION_LAYOUT, ...(option.layout ?? {}) };
+}
+
+// Per-option details an uploaded option bundle can carry alongside its Sizer
+// export. Every field is optional; absent fields keep the computed defaults.
+export type OptionManifest = {
+  name?: string;
+  vendor?: HardwareVendor;
+  recommended?: boolean;
+  summary?: string;
+  differences?: string[];
+  layout?: Partial<OptionLayout>;
 };
 
 export type ProposalDoc = {
@@ -106,6 +148,9 @@ export type ProposalDoc = {
   timeline: TimelineMilestone[];
   // Blank until the SE writes it (see implementationPlanOf for older docs).
   implementation?: ImplementationPlan;
+  // SE-chosen replication per DR flow, keyed by drFlowKey. Sizer exports which
+  // VMs replicate where but never the replication type or RPO.
+  dr?: Record<string, DrFlowPlan>;
   // Software scope: which products/editions the design includes and the quantity
   // to license. Scope only -- pricing lives in a separate quote.
   licensing: {
@@ -132,14 +177,173 @@ export type ConfigReview = {
 
 /** Products the design includes that have a brand icon, deduped, stable order. */
 export function purchasedProducts(doc: ProposalDoc): ProductKey[] {
-  const order: ProductKey[] = ["CloudInfrastructure", "CloudManager", "NUS", "Database", "NAI", "NKP", "Prism", "NC2"];
-  const have = new Set(doc.licensing.lines.map((l) => l.product));
+  const order: ProductKey[] = ["CloudInfrastructure", "CloudManager", "NUS", "Database", "NAI", "NKP"];
+  const have = new Set<string>(doc.licensing.lines.map((l) => l.product));
   return order.filter((p) => have.has(p));
 }
 
 /** The implementation plan, blank for a doc built before the plan was editable. */
 export function implementationPlanOf(doc: ProposalDoc): ImplementationPlan {
   return doc.implementation ?? blankImplementationPlan();
+}
+
+/**
+ * VMs to license on NCI-Edge: what Sizer quoted, else the workload's VM count.
+ * NCI-Edge is metered on concurrently powered-on VMs, so 0 means "to be sized".
+ */
+export function edgeVmCount(scenario: ProposalScenario): number {
+  const quoted = scenario.clusters.reduce((s, c) => s + (c.license?.edge ? (c.license.vms ?? 0) : 0), 0);
+  return Math.round(quoted || scenario.totals.vmCount || 0);
+}
+
+/**
+ * Where a design breaks the published NCI-Edge / NCM-Edge rules. Empty when the
+ * design is not on NCI-Edge and quotes no NCM-Edge. Per-VM memory (96 GB max)
+ * cannot be checked from a Sizer export, so it is not reported here.
+ */
+export function edgeLicensingIssues(doc: ProposalDoc): string[] {
+  const lines = doc.licensing.lines;
+  const base = lines.find((l) => isBasePlatform(l.product));
+  const edge = base?.product === "EdgeInfrastructure" ? base : null;
+  const ncmEdge = lines.find((l) => l.product === "EdgeManager");
+  const issues: string[] = [];
+  if (ncmEdge && !edge) issues.push("NCM-Edge is only to be used with NCI-Edge licenses. Switch the base platform to NCI-Edge or use NCM.");
+  if (!edge) return issues;
+
+  const { maxNodesPerCluster, maxVmsPerCluster, maxTermMonths } = EDGE_LIMITS;
+  for (const c of doc.scenario.clusters) {
+    if (c.nodes > maxNodesPerCluster) {
+      issues.push(`${c.name} has ${fmtInt(c.nodes)} nodes. An NCI-Edge cluster may not exceed ${maxNodesPerCluster} nodes.`);
+    }
+  }
+  const clusters = Math.max(1, doc.scenario.clusters.length);
+  const cap = maxVmsPerCluster * clusters;
+  if (edge.qty > cap) {
+    issues.push(
+      `${fmtInt(edge.qty)} VMs are licensed across ${fmtInt(clusters)} ${clusters === 1 ? "cluster" : "clusters"}, above the ${maxVmsPerCluster} concurrently powered-on VMs allowed per NCI-Edge cluster (${fmtInt(cap)} total).`,
+    );
+  }
+  const vms = doc.scenario.totals.vmCount;
+  if (vms != null && vms > cap && edge.qty <= cap) {
+    issues.push(`The sized workload has ${fmtInt(vms)} VMs, above the ${fmtInt(cap)} NCI-Edge allows across ${fmtInt(clusters)} ${clusters === 1 ? "cluster" : "clusters"}.`);
+  }
+  if (!edge.qty) issues.push("Set the NCI-Edge quantity to the maximum number of concurrently powered-on VMs.");
+  if (ncmEdge && ncmEdge.qty !== edge.qty) {
+    issues.push(`NCM-Edge quantity (${fmtInt(ncmEdge.qty)}) should match the NCI-Edge quantity (${fmtInt(edge.qty)}).`);
+  }
+  if (lines.some((l) => l.product === "CloudManager")) {
+    issues.push("NCM-Edge is the per-VM NCM offering for NCI-Edge clusters; this design quotes core-based NCM.");
+  }
+  for (const l of lines) {
+    if (EDGE_UNSUPPORTED_ADDONS.includes(l.product)) {
+      issues.push(`${LICENSE_CATALOG[l.product].label} is not available with NCI-Edge (Cloud Native and Database Service add-ons are not offered on NCI-Edge).`);
+    }
+  }
+  const otherAddons = lines.filter((l) => !isBasePlatform(l.product) && l.product !== "EdgeManager" && !EDGE_UNSUPPORTED_ADDONS.includes(l.product));
+  if (edge.tier === "Pro" && otherAddons.length) issues.push("No add-ons are supported on NCI-Edge Pro.");
+  if (doc.licensing.termYears * 12 > maxTermMonths) {
+    issues.push(`NCI-Edge terms run ${EDGE_LIMITS.minTermMonths} to ${maxTermMonths} months; ${doc.licensing.termYears} years is longer.`);
+  }
+  return issues;
+}
+
+// Replication types and the RPO each delivers, as the NCI editions table states
+// them. Metro Availability is synchronous, so it shares Sync's zero RPO.
+export type ReplicationType = "async" | "nearsync" | "sync" | "metro";
+export const REPLICATION_TYPES: { key: ReplicationType; label: string; rpo: string; defaultRpo: string }[] = [
+  { key: "async", label: "Async replication", rpo: "RPO 1 hr or greater", defaultRpo: "1 hour" },
+  { key: "nearsync", label: "NearSync replication", rpo: "RPO 1-15 min", defaultRpo: "15 minutes" },
+  { key: "sync", label: "Sync replication", rpo: "RPO 0", defaultRpo: "0" },
+  { key: "metro", label: "Metro Availability", rpo: "RPO 0", defaultRpo: "0" },
+];
+export const replicationTypeOf = (key: ReplicationType) => REPLICATION_TYPES.find((t) => t.key === key) ?? REPLICATION_TYPES[0];
+
+export type DrFlowPlan = { type: ReplicationType; rpo: string };
+
+export const drFlowKey = (f: { source: string; target: string }) => `${f.source} → ${f.target}`;
+
+/** The replication plan for a flow: what the SE chose, else async at a 1 hour RPO. */
+export function drPlanOf(doc: ProposalDoc, flow: DrFlow): DrFlowPlan {
+  return doc.dr?.[drFlowKey(flow)] ?? { type: "async", rpo: replicationTypeOf("async").defaultRpo };
+}
+
+/** DR flows across every hardware option, deduped by flow; the recommended option's sizing wins. */
+export function drFlowsOf(doc: ProposalDoc): DrFlow[] {
+  const ordered = [recommendedOption(doc), ...doc.hardwareOptions];
+  const byKey = new Map<string, DrFlow>();
+  for (const o of ordered) for (const f of o?.scenario.dr?.flows ?? []) if (!byKey.has(drFlowKey(f))) byKey.set(drFlowKey(f), f);
+  return [...byKey.values()];
+}
+
+/** Clusters replicating with two or more other clusters (many-to-one, one-to-many). */
+export function multiSiteClusters(flows: DrFlow[]): string[] {
+  const partners = new Map<string, Set<string>>();
+  const link = (a: string, b: string) => partners.set(a, (partners.get(a) ?? new Set()).add(b));
+  for (const f of flows) {
+    link(f.source, f.target);
+    link(f.target, f.source);
+  }
+  return [...partners].filter(([, p]) => p.size > 1).map(([c]) => c);
+}
+
+/**
+ * What the base platform needs for a replication type, per the software options
+ * page. Async is in every edition; NearSync, Sync, Metro and runbooks need NCI
+ * Ultimate or NCI Pro + Advanced Replication. On NCI-VDI and NCI-Edge the
+ * Advanced Replication features require the Ultimate edition.
+ */
+export function replicationRequirement(base: LicenseLine | null, type: ReplicationType): string {
+  const product = base?.product ?? "CloudInfrastructure";
+  const label = LICENSE_CATALOG[product].label;
+  if (type === "async") return `Included in all ${label} editions`;
+  if (product === "CloudInfrastructure") return "NCI Ultimate, or NCI Pro + Advanced Replication add-on";
+  return `${label} Ultimate`;
+}
+
+/** Where the chosen replication outruns the quoted base platform. */
+export function drLicensingIssues(doc: ProposalDoc, flows: DrFlow[]): string[] {
+  const base = basePlatformLine(doc);
+  const product = base?.product ?? "CloudInfrastructure";
+  if (!flows.length) return [];
+  const label = LICENSE_CATALOG[product].label;
+  const tier = base?.tier ?? doc.meta.edition;
+  const issues: string[] = [];
+  const advanced = [...new Set(flows.map((f) => drPlanOf(doc, f).type).filter((t) => t !== "async"))];
+  if (advanced.length && tier !== "Ultimate") {
+    const names = advanced.map((t) => replicationTypeOf(t).label).join(", ");
+    if (product === "CloudInfrastructure" && tier === "Pro") {
+      issues.push(`${names} on NCI Pro requires the Advanced Replication add-on license; NCI Ultimate includes it.`);
+    } else {
+      issues.push(`${names} requires ${replicationRequirement(base, advanced[0])}; this design quotes ${label} ${tier}.`);
+    }
+  }
+  const multi = multiSiteClusters(flows);
+  if (multi.length && product === "CloudInfrastructure" && tier === "Starter") {
+    issues.push(`${multi.join(", ")} replicates with more than one cluster. Multiple site DR requires NCI Pro or Ultimate.`);
+  }
+  return issues;
+}
+
+/**
+ * Where a design breaks the published NCI-VDI rules: Cloud Native (NKP) and
+ * Database Service add-ons are not available, and VDI Pro supports no add-ons.
+ */
+export function vdiLicensingIssues(doc: ProposalDoc): string[] {
+  const lines = doc.licensing.lines;
+  const vdi = lines.find((l) => l.product === "EUC");
+  if (!vdi) return [];
+  const issues: string[] = [];
+  const addons = lines.filter((l) => !isBasePlatform(l.product) && l.product !== managerFor("EUC"));
+  for (const l of addons) {
+    if (VDI_UNSUPPORTED_ADDONS.includes(l.product)) {
+      issues.push(`${LICENSE_CATALOG[l.product].label} is not available with NCI-VDI (Cloud Native and Database Service add-ons are not offered on NCI-VDI).`);
+    }
+  }
+  if (vdi.tier === "Pro" && addons.some((l) => !VDI_UNSUPPORTED_ADDONS.includes(l.product))) {
+    issues.push("No add-ons are supported on VDI Pro.");
+  }
+  if (!vdi.qty) issues.push("Set the NCI-VDI quantity to the peak number of concurrent user sessions.");
+  return issues;
 }
 
 /** The single base-platform license line (NCI or EUC), if present. */
@@ -156,6 +360,7 @@ export function basePlatformLabel(doc: ProposalDoc): string {
 
 const SIZER_ADDON_PRODUCT: Record<SizerAddOnLicense["product"], LicenseProductKey> = {
   NCM: "CloudManager",
+  "NCM-E": "EdgeManager",
   NUS: "NUS",
   NDB: "Database",
   NKP: "NKP",
@@ -472,12 +677,14 @@ export function buildProposalDoc(scenario: ProposalScenario, sourceFile: string 
   const detectedVendor = detectExternalStorageVendor(scenario) ?? "Pure Storage";
   const n = proposalNarrative(scenario, externalStorageDetected, detectedVendor);
 
-  // External-storage designs are licensed with NCI Compute (NCI-C); everything
-  // else uses the standard NCI base platform. Clamp the detected edition to the
-  // tiers the chosen base platform actually offers.
+  // Designs license on NCI, external-storage builds included; a scenario Sizer
+  // quoted on NCI-Edge stays on the per-VM Edge base. Clamp the detected edition
+  // to the tiers the chosen base platform actually offers.
   const detectedEdition = detectEdition(scenario);
-  const baseProduct = externalStorageDetected ? "ComputeInfrastructure" : "CloudInfrastructure";
+  const edgeQuoted = scenario.clusters.some((c) => c.license?.edge);
+  const baseProduct: LicenseProductKey = edgeQuoted ? "EdgeInfrastructure" : "CloudInfrastructure";
   const baseTier = LICENSE_CATALOG[baseProduct].tiers.includes(detectedEdition) ? detectedEdition : "Pro";
+  const baseQty = edgeQuoted ? edgeVmCount(scenario) : Math.round(t.cores);
 
   const built: ProposalDoc = {
     meta: {
@@ -512,7 +719,7 @@ export function buildProposalDoc(scenario: ProposalScenario, sourceFile: string 
     implementation: blankImplementationPlan(),
     licensing: {
       termYears: 3,
-      lines: [newLicenseLine(baseProduct, { tier: baseTier, qty: Math.round(t.cores) }), ...sizerAddOnLines(scenario)],
+      lines: [newLicenseLine(baseProduct, { tier: baseTier, qty: baseQty }), ...sizerAddOnLines(scenario)],
     },
     hardwareOptions: [newHardwareOption(scenario, 0, sourceFile, true)],
     environment: null,
@@ -657,6 +864,7 @@ function syncToRecommended(doc: ProposalDoc): ProposalDoc {
   const rec = recommendedOption(doc);
   if (!rec) return doc;
   const previousCores = Math.round(doc.scenario.totals.cores);
+  const previousVms = edgeVmCount(doc.scenario);
   const previousFlags = sizingFlags(doc.scenario).join("\n");
   doc.scenario = rec.scenario;
   if (doc.review && (doc.review.notes ?? []).join("\n") === previousFlags) doc.review.notes = sizingFlags(rec.scenario);
@@ -667,9 +875,11 @@ function syncToRecommended(doc: ProposalDoc): ProposalDoc {
   // per-core count is a direct function of the hardware and would otherwise go
   // stale the moment the recommendation changes. NCM is metered on the same
   // managed cores, so it follows along while it still matches the old count.
+  // NCI-Edge and NCM-Edge are metered per VM and follow the VM count instead.
   for (const line of doc.licensing.lines) {
-    if (!isBasePlatform(line.product) && line.product !== "CloudManager") continue;
-    if (line.qty === previousCores) line.qty = Math.round(rec.scenario.totals.cores);
+    if (!isBasePlatform(line.product) && line.product !== "CloudManager" && line.product !== "EdgeManager") continue;
+    if (line.unit === "cores" && line.qty === previousCores) line.qty = Math.round(rec.scenario.totals.cores);
+    if (line.unit === "VMs" && line.qty === previousVms) line.qty = edgeVmCount(rec.scenario);
   }
   return doc;
 }
@@ -697,20 +907,88 @@ export function setRecommendedOption(doc: ProposalDoc, id: string): ProposalDoc 
   return syncToRecommended(doc);
 }
 
+/**
+ * Apply uploaded option bundles' details to their options. When several
+ * bundles in one upload claim `recommended`, the first one wins.
+ */
+export function applyOptionManifests(doc: ProposalDoc, entries: { id: string; manifest: OptionManifest | null }[]): ProposalDoc {
+  let recommendId: string | null = null;
+  for (const { id, manifest } of entries) {
+    const target = doc.hardwareOptions.find((o) => o.id === id);
+    if (!target || !manifest) continue;
+    if (manifest.name) target.name = manifest.name;
+    if (manifest.vendor) target.vendor = manifest.vendor;
+    if (manifest.summary !== undefined) target.summary = manifest.summary;
+    if (manifest.differences) target.differences = [...manifest.differences];
+    if (manifest.layout) target.layout = { ...DEFAULT_OPTION_LAYOUT, ...manifest.layout };
+    if (manifest.recommended && !recommendId) recommendId = id;
+  }
+  if (recommendId) return setRecommendedOption(doc, recommendId);
+  const rec = recommendedOption(doc);
+  if (rec) doc.meta.vendor = rec.vendor;
+  return doc;
+}
+
+const signed = (n: number) => (n > 0 ? `+${fmtInt(n)}` : `-${fmtInt(Math.abs(n))}`);
+
+/**
+ * How an option differs from the recommended build, phrased for a slide. The
+ * recommended option is the baseline, so it has no computed differences.
+ */
+export function optionDifferences(doc: ProposalDoc, option: HardwareOption): string[] {
+  const base = recommendedOption(doc);
+  if (!base || base.id === option.id) return [];
+  const a = option.scenario.totals;
+  const b = base.scenario.totals;
+  const vs = base.label;
+  const out: string[] = [];
+  if (option.vendor !== base.vendor) out.push(`${option.vendor} hardware instead of ${base.vendor} in ${vs}.`);
+  const count = (label: string, x: number, y: number, unit = "") => {
+    const d = Math.round(x) - Math.round(y);
+    if (d) out.push(`${label}: ${fmtInt(x)}${unit} vs ${fmtInt(y)}${unit} in ${vs} (${signed(d)}${unit}).`);
+  };
+  count("Clusters", a.clusters, b.clusters);
+  count("Nodes", a.nodes, b.nodes);
+  count("CPU cores", a.cores, b.cores);
+  count("Memory", a.ramGiB, b.ramGiB, " GB");
+  const usableA = a.ssdTiB + a.hddTiB;
+  const usableB = b.ssdTiB + b.hddTiB;
+  if (Math.abs(usableA - usableB) >= 0.05) {
+    out.push(`Usable storage: ${tib(usableA)} vs ${tib(usableB)} in ${vs} (${usableA > usableB ? "more" : "less"} capacity).`);
+  }
+  const skus = (o: HardwareOption) => new Set(o.scenario.clusters.flatMap((c) => c.models.map((m) => m.sku)));
+  const mine = skus(option);
+  const theirs = skus(base);
+  const onlyMine = [...mine].filter((s) => !theirs.has(s));
+  if (onlyMine.length) out.push(`Node models not in ${vs}: ${onlyMine.join(", ")}.`);
+  const peak = (o: HardwareOption) => {
+    const p = o.scenario.clusters.map((c) => c.failover.nMinus1).filter((v): v is number => v != null);
+    return p.length ? Math.max(...p) : null;
+  };
+  const pa = peak(option);
+  const pb = peak(base);
+  if (pa != null && pb != null && Math.abs(pa - pb) >= 0.5) {
+    out.push(`Peak load with one node offline: ${formatPct(pa)}% vs ${formatPct(pb)}% in ${vs} (${pa < pb ? "more" : "less"} headroom).`);
+  }
+  return out;
+}
+
 // One row of the side-by-side option comparison.
 export type OptionComparisonMetric = {
   label: string;
   /** Values positionally aligned with doc.hardwareOptions. */
   values: string[];
+  /** True when the options disagree on this metric. */
+  differs: boolean;
 };
 
 /** Metrics table for the "Hardware Options" comparison slide. */
 export function optionComparison(doc: ProposalDoc): OptionComparisonMetric[] {
   const opts = doc.hardwareOptions ?? [];
-  const metric = (label: string, pick: (o: HardwareOption) => string): OptionComparisonMetric => ({
-    label,
-    values: opts.map(pick),
-  });
+  const metric = (label: string, pick: (o: HardwareOption) => string): OptionComparisonMetric => {
+    const values = opts.map(pick);
+    return { label, values, differs: new Set(values).size > 1 };
+  };
   return [
     metric("Platform", (o) => o.name),
     metric("Clusters", (o) => fmtInt(o.scenario.totals.clusters)),

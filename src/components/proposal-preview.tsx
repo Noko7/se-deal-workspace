@@ -5,7 +5,7 @@ import { EditableText, EditableList } from "@/components/inline-edit";
 import { cssHex, NUTANIX } from "@/lib/nutanix-brand";
 import { drivesPerNode, emptyDriveSlots, hardwareImageFor, hardwareRearImageFor, platformSpecFor } from "@/lib/hardware-images";
 import { getProductIcon } from "@/lib/nutanix-icons";
-import { EDITION_TAGLINE, type EditionKey } from "@/lib/nci-editions";
+import { EDITION_TAGLINE, NCI_EDITIONS_SOURCE, type EditionKey } from "@/lib/nci-editions";
 import { LICENSE_CATALOG, licenseBlurb } from "@/lib/license-catalog";
 import { sizerLicenseParts, type ProposalScenario } from "@/lib/sizer-import";
 import {
@@ -23,6 +23,7 @@ import {
   storageSummary,
   type ConfigReview,
   type ProposalDoc,
+  dealTypeOf,
 } from "@/lib/proposal-doc";
 
 const { fmtInt, tib } = proposalHelpers;
@@ -213,7 +214,7 @@ export function ProposalTwoPager({
       {/* Page 1 */}
       <Page pageNo={1} customer={doc.meta.customer}>
         <div className="mb-4">
-          <p className="text-[10px] font-semibold tracking-[0.18em]" style={{ color: PURPLE }}>{doc.options?.externalStorage ? "STORAGE PROPOSAL" : "SOLUTION PROPOSAL"}</p>
+          <p className="text-[10px] font-semibold tracking-[0.18em]" style={{ color: PURPLE }}>{dealTypeOf(doc) === "refresh" ? "REFRESH PROPOSAL" : doc.options?.externalStorage ? "STORAGE PROPOSAL" : "SOLUTION PROPOSAL"}</p>
           {canEdit ? (
             <div className="mt-0.5 text-[24px] font-extrabold leading-tight text-charcoal-900">
               <EditableText value={doc.meta.title} fontStyle={{ fontSize: 24, fontWeight: 800, lineHeight: 1.2 }} onCommit={(v) => patch!((d) => ((d.meta.title = v), d))} />
@@ -372,7 +373,7 @@ export function ProposalTwoPager({
                   </tr>
                 ))}
                 <tr className="border-t font-semibold" style={{ borderColor: PURPLE }}>
-                  <td className="px-2 py-1 text-charcoal-700" colSpan={3}>Licensed for a {doc.licensing.termYears}-year subscription term. Pricing provided in a separate quote.</td>
+                  <td className="px-2 py-1 text-charcoal-700" colSpan={3}>Licensed for a {doc.licensing.termYears}-year subscription term. Pricing provided in a separate quote.{" "}<a href={NCI_EDITIONS_SOURCE} target="_blank" rel="noreferrer" style={{ color: PURPLE }}>Source: Nutanix software options</a></td>
                 </tr>
               </tbody>
             </table>
@@ -661,6 +662,7 @@ export function ProposalConfigReview({
               <tr>
                 <td className="px-2 py-1 text-charcoal-600" colSpan={3}>
                   {doc.licensing.termYears}-year subscription term · {doc.meta.supportTerm}
+                  {" "}<a href={NCI_EDITIONS_SOURCE} target="_blank" rel="noreferrer" style={{ color: PURPLE }}>Source: Nutanix software options</a>
                 </td>
               </tr>
             </tbody>

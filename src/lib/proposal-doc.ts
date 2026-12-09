@@ -49,6 +49,11 @@ export type HardwareVendor = "Nutanix" | "Dell" | "Cisco" | "HPE" | "Lenovo" | "
 export type ExternalStorageVendor = "Pure Storage" | "Dell PowerStore";
 export const EXTERNAL_STORAGE_VENDORS: ExternalStorageVendor[] = ["Pure Storage", "Dell PowerStore"];
 
+// The deal framing that drives the customer-facing copy. "refresh" is an
+// existing Nutanix customer replacing aging hardware on the platform they run.
+export type DealType = "new" | "externalStorage" | "refresh";
+export const DEAL_TYPES: DealType[] = ["new", "externalStorage", "refresh"];
+
 // A parsed customer environment plus where it came from. The parse itself is
 // the Simple Sizer's `ParsedEnvironment`, reused verbatim so the proposal and
 // the sizer can never disagree about what an export says.
@@ -129,6 +134,9 @@ export type ProposalDoc = {
     // running against an external enterprise array, which reframes the copy.
     externalStorage: boolean;
     externalStorageVendor: ExternalStorageVendor;
+    // Absent on docs saved before refresh existed; read it via dealTypeOf().
+    // externalStorage stays in step (true only for "externalStorage").
+    dealType?: DealType;
   };
   // Always at least one entry. doc.scenario mirrors the recommended option.
   hardwareOptions: HardwareOption[];
@@ -148,9 +156,9 @@ export type ProposalDoc = {
   timeline: TimelineMilestone[];
   // Blank until the SE writes it (see implementationPlanOf for older docs).
   implementation?: ImplementationPlan;
-  // SE-chosen replication per DR flow, keyed by drFlowKey. Sizer exports which
-  // VMs replicate where but never the replication type or RPO.
-  dr?: Record<string, DrFlowPlan>;
+  // Replication the design uses, as built in Sizer. The JSON export carries the
+  // DR replicas but not the replication type, so it is the one DR field to set.
+  drReplication?: ReplicationType;
   // Software scope: which products/editions the design includes and the quantity
   // to license. Scope only -- pricing lives in a separate quote.
   licensing: {
@@ -247,24 +255,35 @@ export function edgeLicensingIssues(doc: ProposalDoc): string[] {
   return issues;
 }
 
-// Replication types and the RPO each delivers, as the NCI editions table states
-// them. Metro Availability is synchronous, so it shares Sync's zero RPO.
+// Replication types and the RPO each delivers, as the NCI editions table on the
+// software options page states them. Metro Availability is synchronous (RPO 0)
+// with a Witness in a third failure domain to automate failover.
 export type ReplicationType = "async" | "nearsync" | "sync" | "metro";
-export const REPLICATION_TYPES: { key: ReplicationType; label: string; rpo: string; defaultRpo: string }[] = [
-  { key: "async", label: "Async replication", rpo: "RPO 1 hr or greater", defaultRpo: "1 hour" },
-  { key: "nearsync", label: "NearSync replication", rpo: "RPO 1-15 min", defaultRpo: "15 minutes" },
-  { key: "sync", label: "Sync replication", rpo: "RPO 0", defaultRpo: "0" },
-  { key: "metro", label: "Metro Availability", rpo: "RPO 0", defaultRpo: "0" },
+export const REPLICATION_TYPES: { key: ReplicationType; label: string; rpo: string }[] = [
+  { key: "async", label: "Async replication", rpo: "RPO 1 hr or greater" },
+  { key: "nearsync", label: "NearSync replication", rpo: "RPO 1-15 min" },
+  { key: "sync", label: "Sync replication", rpo: "RPO 0" },
+  { key: "metro", label: "Metro Availability with Witness", rpo: "RPO 0" },
 ];
 export const replicationTypeOf = (key: ReplicationType) => REPLICATION_TYPES.find((t) => t.key === key) ?? REPLICATION_TYPES[0];
 
-export type DrFlowPlan = { type: ReplicationType; rpo: string };
+/** The design's replication, or null until the SE records what Sizer was built with. */
+export const drReplicationOf = (doc: ProposalDoc): ReplicationType | null => doc.drReplication ?? null;
 
 export const drFlowKey = (f: { source: string; target: string }) => `${f.source} → ${f.target}`;
 
-/** The replication plan for a flow: what the SE chose, else async at a 1 hour RPO. */
-export function drPlanOf(doc: ProposalDoc, flow: DrFlow): DrFlowPlan {
-  return doc.dr?.[drFlowKey(flow)] ?? { type: "async", rpo: replicationTypeOf("async").defaultRpo };
+// Two clusters and the flows between them, so a bidirectional pair (or a Metro
+// pair) reads as one link rather than two rows.
+export type DrPair = { a: string; b: string; forward: DrFlow; reverse: DrFlow | null };
+
+export function drPairs(flows: DrFlow[]): DrPair[] {
+  const pairs: DrPair[] = [];
+  for (const f of flows) {
+    const existing = pairs.find((p) => p.a === f.target && p.b === f.source && !p.reverse);
+    if (existing) existing.reverse = f;
+    else pairs.push({ a: f.source, b: f.target, forward: f, reverse: null });
+  }
+  return pairs;
 }
 
 /** DR flows across every hardware option, deduped by flow; the recommended option's sizing wins. */
@@ -300,22 +319,26 @@ export function replicationRequirement(base: LicenseLine | null, type: Replicati
   return `${label} Ultimate`;
 }
 
-/** Where the chosen replication outruns the quoted base platform. */
+/** Where the design's replication outruns the quoted base platform. */
 export function drLicensingIssues(doc: ProposalDoc, flows: DrFlow[]): string[] {
+  if (!flows.length) return [];
   const base = basePlatformLine(doc);
   const product = base?.product ?? "CloudInfrastructure";
-  if (!flows.length) return [];
   const label = LICENSE_CATALOG[product].label;
   const tier = base?.tier ?? doc.meta.edition;
   const issues: string[] = [];
-  const advanced = [...new Set(flows.map((f) => drPlanOf(doc, f).type).filter((t) => t !== "async"))];
-  if (advanced.length && tier !== "Ultimate") {
-    const names = advanced.map((t) => replicationTypeOf(t).label).join(", ");
+  const type = drReplicationOf(doc);
+  if (type && type !== "async" && tier !== "Ultimate") {
+    const name = replicationTypeOf(type).label;
     if (product === "CloudInfrastructure" && tier === "Pro") {
-      issues.push(`${names} on NCI Pro requires the Advanced Replication add-on license; NCI Ultimate includes it.`);
+      issues.push(`${name} on NCI Pro requires the Advanced Replication add-on license; NCI Ultimate includes it.`);
     } else {
-      issues.push(`${names} requires ${replicationRequirement(base, advanced[0])}; this design quotes ${label} ${tier}.`);
+      issues.push(`${name} requires ${replicationRequirement(base, type)}; this design quotes ${label} ${tier}.`);
     }
+  }
+  const pairs = drPairs(flows).length;
+  if (type === "metro" && pairs > 1) {
+    issues.push(`Metro Availability is a two-site design; the deck labels all ${pairs} site pairs as Metro. Confirm each pair is Metro in Sizer.`);
   }
   const multi = multiSiteClusters(flows);
   if (multi.length && product === "CloudInfrastructure" && tier === "Starter") {
@@ -566,19 +589,85 @@ function failoverClause(scenario: ProposalScenario): string {
   return pct == null ? "" : ` Retains ~${Math.round(pct)}% capacity after a single node failure.`;
 }
 
+/** The generated proposal title for a deal type. */
+export function dealTitle(dealType: DealType, customer: string): string {
+  if (dealType === "refresh") return `Nutanix Infrastructure Refresh Proposal for ${customer}`;
+  if (dealType === "externalStorage") return `Nutanix with External Storage Proposal for ${customer}`;
+  return `Nutanix Solution Proposal for ${customer}`;
+}
+
+/** The doc's deal type; docs saved before dealType existed derive it from externalStorage. */
+export function dealTypeOf(doc: Pick<ProposalDoc, "options">): DealType {
+  const t = doc.options?.dealType;
+  if (t && DEAL_TYPES.includes(t)) return t;
+  return doc.options?.externalStorage ? "externalStorage" : "new";
+}
+
+// Today's estate as refresh current-state bullets, read straight from the
+// uploaded export. Null when no export (or an empty one) is attached.
+function refreshCurrentState(environment: CurrentEnvironment | null | undefined): string[] | null {
+  const p = environment?.parsed;
+  if (!p || p.hosts <= 0) return null;
+  const clusters = p.clusters === 1 ? "1 cluster" : `${fmtInt(p.clusters)} clusters`;
+  return [
+    `${fmtInt(p.hosts)} hosts across ${clusters} running ${fmtInt(p.totalVms)} VMs today`,
+    `${fmtInt(p.totalCpuCores)} CPU cores and ${fmtInt(p.totalMemoryGiB)} GB memory in service`,
+    "Hardware lifecycle and growth drive the refresh",
+  ];
+}
+
 export function proposalNarrative(
   scenario: ProposalScenario,
-  externalStorage: boolean,
+  dealType: DealType | boolean,
   storageVendor: ExternalStorageVendor = "Pure Storage",
+  environment: CurrentEnvironment | null = null,
 ): ProposalNarrative {
   const t = scenario.totals;
   const customer = scenario.meta.customer;
   const clusterLine = scenario.clusters.length === 1 ? "a single cluster" : `${t.clusters} clusters`;
   const usable = tib(t.ssdTiB + t.hddTiB);
+  const type: DealType = typeof dealType === "boolean" ? (dealType ? "externalStorage" : "new") : dealType;
 
-  if (externalStorage) {
+  if (type === "refresh") {
     return {
-      title: `Nutanix with External Storage Proposal for ${customer}`,
+      title: dealTitle("refresh", customer),
+      executiveSummary:
+        `${customer}: a refresh of the existing Nutanix environment onto ${fmtInt(t.nodes)} new nodes across ${clusterLine} -- ` +
+        `${fmtInt(t.cores)} CPU cores, ${fmtInt(t.ramGiB)} GB memory, ${usable} usable capacity.` +
+        failoverClause(scenario) +
+        ` Subject to hardware compatibility, new nodes join the running cluster and older nodes are removed online, ` +
+        `so workloads, tools and operations carry forward on supported hardware with room to grow.`,
+      challengesIntro: "Current setup:",
+      challenges: {
+        technical: ["Existing nodes are aging and approaching end of support", "Limited CPU, memory and storage headroom for growth", "Older hardware may not support upcoming software releases"],
+        operational: ["Aging hardware adds risk to routine maintenance", "Capacity planning is constrained by the current footprint"],
+        financial: ["Extended support on aging hardware adds cost each year", "Growth forces unplanned hardware purchases"],
+      },
+      benefitsIntro: "Proposed design:",
+      benefits: {
+        technical: [
+          "Online Cluster Grow/Shrink adds new nodes and removes old ones",
+          "Heterogeneous Clusters run node generations side by side, per hardware compatibility",
+          "LCM keeps software and firmware current",
+        ],
+        operational: [
+          "Same Nutanix operations the team runs today, managed in Prism Central",
+          "Workloads stay in place while the hardware underneath changes",
+        ],
+        financial: ["NCI licenses are portable across hardware platforms", "1 through 5-year term options"],
+      },
+      currentState: refreshCurrentState(environment) ?? ["Hardware approaching end of support", "Limited headroom for growth", "Software currency tied to aging hardware"],
+      proposedState: [
+        `${fmtInt(t.nodes)} new nodes, ${usable} usable capacity`,
+        "Headroom for growth on supported hardware",
+        "Software and firmware kept current with LCM",
+      ],
+    };
+  }
+
+  if (type === "externalStorage") {
+    return {
+      title: dealTitle("externalStorage", customer),
       executiveSummary:
         `${customer}: ${fmtInt(t.nodes)} Nutanix compute nodes across ${clusterLine} running AHV, ` +
         `sized for ${fmtInt(t.cores)} CPU cores and ${fmtInt(t.ramGiB)} GB memory. Primary storage stays on the ` +
@@ -606,7 +695,7 @@ export function proposalNarrative(
   }
 
   return {
-    title: `Nutanix Solution Proposal for ${customer}`,
+    title: dealTitle("new", customer),
     executiveSummary:
       `${customer}: ${fmtInt(t.nodes)} nodes across ${clusterLine} on Nutanix Cloud Infrastructure (NCI) with AHV -- ` +
       `${fmtInt(t.cores)} CPU cores, ${fmtInt(t.ramGiB)} GB memory, ${usable} usable capacity.` +
@@ -639,11 +728,20 @@ export function applyDealMode(
   externalStorage: boolean,
   storageVendor: ExternalStorageVendor = doc.options?.externalStorageVendor ?? "Pure Storage",
 ): ProposalDoc {
-  const n = proposalNarrative(doc.scenario, externalStorage, storageVendor);
+  return applyDealType(doc, externalStorage ? "externalStorage" : "new", storageVendor);
+}
+
+/** Switch the deal type and regenerate the narrative copy for it. */
+export function applyDealType(
+  doc: ProposalDoc,
+  dealType: DealType,
+  storageVendor: ExternalStorageVendor = doc.options?.externalStorageVendor ?? "Pure Storage",
+): ProposalDoc {
+  const n = proposalNarrative(doc.scenario, dealType, storageVendor, doc.environment);
   return {
     ...doc,
     meta: { ...doc.meta, title: n.title },
-    options: { ...doc.options, externalStorage, externalStorageVendor: storageVendor },
+    options: { ...doc.options, dealType, externalStorage: dealType === "externalStorage", externalStorageVendor: storageVendor },
     executiveSummary: n.executiveSummary,
     challengesIntro: n.challengesIntro,
     challenges: n.challenges,
@@ -703,6 +801,7 @@ export function buildProposalDoc(scenario: ProposalScenario, sourceFile: string 
       includeAllLicensingPages: false,
       externalStorage: externalStorageDetected,
       externalStorageVendor: detectedVendor,
+      dealType: externalStorageDetected ? "externalStorage" : "new",
     },
     contacts: [
       { name: scenario.meta.se, title: "Systems Engineer", email: scenario.meta.seEmail ?? "", phone: "" },
@@ -790,6 +889,15 @@ export function configReviewOf(doc: ProposalDoc): ConfigReview {
 
 /** Attach (or replace) the customer's current estate on a proposal. */
 export function setEnvironment(doc: ProposalDoc, environment: CurrentEnvironment | null): ProposalDoc {
+  // A refresh deal's current state describes the uploaded estate. Regenerate it
+  // only while it is still the generated default, so SE edits are never lost.
+  if (dealTypeOf(doc) === "refresh") {
+    const vendor = doc.options?.externalStorageVendor ?? "Pure Storage";
+    const before = proposalNarrative(doc.scenario, "refresh", vendor, doc.environment).currentState;
+    if (JSON.stringify(doc.currentState) === JSON.stringify(before)) {
+      doc.currentState = proposalNarrative(doc.scenario, "refresh", vendor, environment).currentState;
+    }
+  }
   doc.environment = environment;
   return doc;
 }

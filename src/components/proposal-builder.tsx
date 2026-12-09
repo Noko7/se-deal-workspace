@@ -9,15 +9,18 @@ import { parseOptionFile } from "@/lib/proposal-option-bundle";
 import {
   addHardwareOption,
   applyDealMode,
+  applyDealType,
   applyOptionManifests,
   buildConfigReview,
   buildProposalDoc,
   basePlatformLine,
   configReviewOf,
+  dealTitle,
+  dealTypeOf,
   drFlowKey,
   drFlowsOf,
   drLicensingIssues,
-  drPlanOf,
+  drReplicationOf,
   edgeLicensingIssues,
   edgeVmCount,
   EXTERNAL_STORAGE_VENDORS,
@@ -30,13 +33,12 @@ import {
   recommendedOption,
   removeHardwareOption,
   replicationRequirement,
-  replicationTypeOf,
   REPLICATION_TYPES,
   setEnvironment,
   setRecommendedOption,
   vdiLicensingIssues,
   type CurrentEnvironment,
-  type DrFlowPlan,
+  type DealType,
   type OptionManifest,
   type ProposalDoc,
   type ReplicationType,
@@ -53,7 +55,8 @@ import { buildSampleAlternateScenario, buildSampleScenario, SAMPLE_PROPOSAL_LABE
 import { exportProposalToPptx, type ProposalBrandImages, type ImgAsset } from "@/lib/proposal-pptx";
 import { hardwareImageFor, hardwareRearImageFor } from "@/lib/hardware-images";
 import { getProductIcon } from "@/lib/nutanix-icons";
-import { blankImplementationPhase, IMPLEMENTATION_MAX_PHASES, type EditionKey, type ImplementationPlan } from "@/lib/nci-editions";
+import { CONCEPT_ICONS, productConceptIcon } from "@/lib/concept-icons";
+import { blankImplementationPhase, IMPLEMENTATION_MAX_PHASES, NCI_EDITIONS_SOURCE as SOFTWARE_OPTIONS_URL, type EditionKey, type ImplementationPlan } from "@/lib/nci-editions";
 import { BASE_PLATFORMS, EDGE_LIMITS, EDGE_UNSUPPORTED_ADDONS, hasBrandIcon, isBasePlatform, LICENSE_CATALOG, LICENSE_PRODUCT_ORDER, licenseBlurb, licenseUnit, managerFor, newLicenseLine, VDI_UNSUPPORTED_ADDONS, type LicenseLine, type LicenseProductKey } from "@/lib/license-catalog";
 import { ProposalBomPreview, ProposalConfigReview, ProposalTwoPager } from "@/components/proposal-preview";
 import { Button } from "@/components/ui";
@@ -490,13 +493,9 @@ export function ProposalBuilder({ defaultSe }: { defaultSe: string }) {
               className="text-sm font-semibold tracking-tight text-charcoal-900"
               onCommit={(v) =>
                 patch((d) => {
-                  const defaultTitle = d.options.externalStorage
-                    ? `Nutanix with External Storage Proposal for ${d.meta.customer}`
-                    : `Nutanix Solution Proposal for ${d.meta.customer}`;
-                  if (d.meta.title === defaultTitle) {
-                    d.meta.title = d.options.externalStorage
-                      ? `Nutanix with External Storage Proposal for ${v}`
-                      : `Nutanix Solution Proposal for ${v}`;
+                  const dealType = dealTypeOf(d);
+                  if (d.meta.title === dealTitle(dealType, d.meta.customer)) {
+                    d.meta.title = dealTitle(dealType, v);
                   }
                   const prev = d.meta.customer;
                   if (d.review && prev && v && prev !== v) {
@@ -587,20 +586,21 @@ export function ProposalBuilder({ defaultSe }: { defaultSe: string }) {
           </Section>
 
           <Section title="Deal type" icon={<FileText className="h-4 w-4" />} defaultOpen>
-            {/* Switching to external storage reframes the customer-facing copy. */}
+            {/* Switching the deal type reframes the customer-facing copy. */}
             <div>
               <p className="mb-1 text-[11px] font-semibold text-charcoal-600">Deal type</p>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-3 gap-2">
                 {([
-                  [false, "Full platform"],
-                  [true, "External storage"],
-                ] as const).map(([ext, label]) => {
-                  const selected = Boolean(doc.options?.externalStorage) === ext;
+                  ["new", "Full platform"],
+                  ["externalStorage", "External storage"],
+                  ["refresh", "Refresh"],
+                ] as const satisfies readonly (readonly [DealType, string])[]).map(([type, label]) => {
+                  const selected = dealTypeOf(doc) === type;
                   return (
                     <button
                       key={label}
                       type="button"
-                      onClick={() => setDoc((d) => (d ? applyDealMode(d, ext) : d))}
+                      onClick={() => setDoc((d) => (d ? applyDealType(d, type) : d))}
                       aria-pressed={selected}
                       className={toggleClass(selected)}
                     >
@@ -608,12 +608,20 @@ export function ProposalBuilder({ defaultSe }: { defaultSe: string }) {
                         {selected ? <Check className="h-3 w-3" /> : null}
                       </span>
                       {label}
+                      {type === "refresh" ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={CONCEPT_ICONS.refreshUpgrade} alt="" className="ml-auto h-5 w-5 shrink-0 object-contain" />
+                      ) : null}
                     </button>
                   );
                 })}
               </div>
-              <p className="mt-1 text-[11px] text-charcoal-400">External storage reframes the narrative around Nutanix compute (AHV) running against an external enterprise array.</p>
-              {doc.options?.externalStorage ? (
+              <p className="mt-1 text-[11px] text-charcoal-400">
+                {dealTypeOf(doc) === "refresh"
+                  ? "Refresh frames the narrative around an existing Nutanix customer moving onto new hardware. Upload the customer's Nutanix Collector or Insights-derived export under Current environment to show current versus future state."
+                  : "External storage reframes the narrative around Nutanix compute (AHV) running against an external enterprise array."}
+              </p>
+              {dealTypeOf(doc) === "externalStorage" ? (
                 <div className="mt-2">
                   <p className="mb-1 text-[11px] font-semibold text-charcoal-600">External storage array</p>
                   <div className="grid grid-cols-2 gap-2">
@@ -640,7 +648,12 @@ export function ProposalBuilder({ defaultSe }: { defaultSe: string }) {
             </div>
           </Section>
 
-          <Section title="Disaster recovery" icon={<ShieldCheck className="h-4 w-4" />} defaultOpen>
+          <Section
+            title="Disaster recovery"
+            // eslint-disable-next-line @next/next/no-img-element
+            icon={<img src={CONCEPT_ICONS.disasterRecovery} alt="" className="h-4 w-4 object-contain" />}
+            defaultOpen
+          >
             <DrEditor doc={doc} patch={patch} />
           </Section>
 
@@ -1534,72 +1547,62 @@ function EnvironmentReadingSkeleton() {
   );
 }
 
-// Replication flows come from the DR replicas Sizer sized; the replication type
-// and RPO are the SE's call because the export carries neither.
+// Flows and replica capacity come from the Sizer export. The replication the
+// design was built with is the one thing the export omits, so it is one choice.
 function DrEditor({ doc, patch }: { doc: ProposalDoc; patch: (u: (d: ProposalDoc) => ProposalDoc) => void }) {
   const flows = drFlowsOf(doc);
   const issues = drLicensingIssues(doc, flows);
-  const base = basePlatformLine(doc);
-  const setPlan = (key: string, plan: DrFlowPlan) => patch((d) => ((d.dr = { ...(d.dr ?? {}), [key]: plan }), d));
+  const replication = drReplicationOf(doc);
 
   if (!flows.length) {
     return (
       <p className="text-[11px] leading-relaxed text-charcoal-500">
-        The Sizer export has no DR replicas, so the deck carries no replication slide. Add a DR target in Sizer to size replication.
+        The Sizer export has no DR replicas, so the deck carries no replication slide.
       </p>
     );
   }
   return (
     <div className="space-y-2">
-      {flows.map((f) => {
-        const key = drFlowKey(f);
-        const plan = drPlanOf(doc, f);
-        const type = replicationTypeOf(plan.type);
-        return (
-          <div key={key} className="rounded-xl border border-charcoal-200 bg-white p-2.5">
-            <p className="text-xs font-semibold text-charcoal-800">
-              {f.source} <span className="text-iris-500">→</span> {f.target}
-            </p>
-            <p className="mt-0.5 text-[11px] text-charcoal-500">
-              {fmtInt(f.vms)} VMs · {fmtInt(f.vCpus)} vCPU · {fmtRam(f.ramGiB)} RAM · {fmtStorage(f.storageTiB)} protected
-            </p>
-            <div className="mt-1.5 grid grid-cols-2 gap-1.5">
-              <label className="space-y-0.5">
-                <span className="text-[10px] text-charcoal-500">Replication</span>
-                <select
-                  value={plan.type}
-                  onChange={(e) => {
-                    const next = replicationTypeOf(e.target.value as ReplicationType);
-                    setPlan(key, { type: next.key, rpo: next.defaultRpo });
-                  }}
-                  className="w-full text-xs"
-                >
-                  {REPLICATION_TYPES.map((t) => <option key={t.key} value={t.key}>{t.label} ({t.rpo})</option>)}
-                </select>
-              </label>
-              <label className="space-y-0.5">
-                <span className="text-[10px] text-charcoal-500">Target RPO</span>
-                <input
-                  value={plan.rpo}
-                  disabled={type.defaultRpo === "0"}
-                  onChange={(e) => setPlan(key, { ...plan, rpo: e.target.value })}
-                  className="w-full text-xs disabled:opacity-60"
-                />
-              </label>
-            </div>
-            <p className="mt-1 text-[10px] text-charcoal-400">Licensing: {replicationRequirement(base, plan.type)}</p>
-          </div>
-        );
-      })}
+      <label className="block space-y-0.5">
+        <span className="text-[10px] text-charcoal-500">Replication, as built in Sizer</span>
+        <select
+          value={replication ?? ""}
+          onChange={(e) => patch((d) => ((d.drReplication = (e.target.value || undefined) as ReplicationType | undefined), d))}
+          className="w-full text-xs"
+        >
+          <option value="">Not specified</option>
+          {REPLICATION_TYPES.map((t) => <option key={t.key} value={t.key}>{t.label} ({t.rpo})</option>)}
+        </select>
+      </label>
+      {flows.map((f) => (
+        <div key={drFlowKey(f)} className="rounded-xl border border-charcoal-200 bg-white p-2.5">
+          <p className="text-xs font-semibold text-charcoal-800">
+            {f.source} <span className="text-iris-500">→</span> {f.target}
+          </p>
+          <p className="mt-0.5 text-[11px] text-charcoal-500">
+            {fmtInt(f.vms)} VMs · {fmtInt(f.vCpus)} vCPU · {fmtRam(f.ramGiB)} RAM · {fmtStorage(f.storageTiB)} protected
+          </p>
+        </div>
+      ))}
+      {replication ? (
+        <p className="text-[10px] text-charcoal-400">Licensing: {replicationRequirement(basePlatformLine(doc), replication)}</p>
+      ) : null}
       {issues.length ? (
         <ul role="alert" className="space-y-1 rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] leading-snug text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
           {issues.map((issue) => <li key={issue}>{issue}</li>)}
         </ul>
       ) : null}
-      <p className="text-[10px] leading-relaxed text-charcoal-400">
-        Flows and capacity come from the DR replicas in the Sizer export. Sizer does not export replication type or RPO; set them here for the deck.
-      </p>
+      <SoftwareOptionsLink />
     </div>
+  );
+}
+
+// Every licensing claim in the builder traces back to this page.
+function SoftwareOptionsLink() {
+  return (
+    <a href={SOFTWARE_OPTIONS_URL} target="_blank" rel="noreferrer" className="block text-[10px] font-medium text-iris-600 hover:underline">
+      Source: Nutanix Cloud Platform software options
+    </a>
   );
 }
 
@@ -1721,13 +1724,17 @@ function LicensingEditor({ doc, patch }: { doc: ProposalDoc; patch: (u: (d: Prop
         {(baseLine ? [baseLine, ...addonLines] : addonLines).map((l) => {
           const cat = LICENSE_CATALOG[l.product];
           const base = isBasePlatform(l.product);
+          const conceptIcon = productConceptIcon(l.product);
           return (
             <div key={l.id} className={`rounded-xl border p-2.5 ${base ? "border-iris-200 bg-iris-50/60" : "border-charcoal-200 bg-white"}`}>
               <div className="flex items-center gap-2">
-                {/* Brand icon where one exists; NCI-VDI, NDL, Agent Gateway and Edge fall back to a text badge. */}
+                {/* Brand icon where one exists; NCI-VDI, NDL, Agent Gateway and Edge use a concept icon, else a text badge. */}
                 {hasBrandIcon(l.product) ? (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img src={getProductIcon(l.product, "Color", "abbreviated")} alt={cat.label} className="h-5 w-5 shrink-0 object-contain" />
+                ) : conceptIcon ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={conceptIcon} alt={cat.label} className="h-5 w-5 shrink-0 object-contain" />
                 ) : (
                   <span className="flex h-5 shrink-0 items-center rounded bg-iris-600 px-1.5 text-[10px] font-extrabold text-white">{cat.label}</span>
                 )}
@@ -1815,6 +1822,7 @@ function LicensingEditor({ doc, patch }: { doc: ProposalDoc; patch: (u: (d: Prop
       ) : null}
 
       <p className="mt-2 text-[11px] text-charcoal-500">Scope only. Commercial pricing is handled in a separate quote.</p>
+      <SoftwareOptionsLink />
     </div>
   );
 }

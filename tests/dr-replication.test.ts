@@ -10,7 +10,7 @@ import test from "node:test";
 import JSZip from "jszip";
 
 import { parseSizerScenario } from "@/lib/sizer-import";
-import { buildProposalDoc, drFlowKey, drFlowsOf, drLicensingIssues, multiSiteClusters, replicationRequirement, type ProposalDoc } from "@/lib/proposal-doc";
+import { buildProposalDoc, drFlowsOf, drLicensingIssues, drPairs, multiSiteClusters, replicationRequirement, type ProposalDoc } from "@/lib/proposal-doc";
 import { LICENSE_CATALOG, licenseUnit, newLicenseLine } from "@/lib/license-catalog";
 import { exportProposalToPptx } from "@/lib/proposal-pptx";
 
@@ -87,7 +87,7 @@ test("replication licensing follows the software options page", () => {
   const doc = buildProposalDoc(parseSizerScenario(drExport()));
   const flows = drFlowsOf(doc);
   assert.deepEqual(drLicensingIssues(doc, flows), [], "async on NCI Pro needs nothing extra");
-  doc.dr = { [drFlowKey(flows[0])]: { type: "nearsync", rpo: "5 minutes" } };
+  doc.drReplication = "nearsync";
   assert.match(drLicensingIssues(doc, flows).join("\n"), /NearSync replication on NCI Pro requires the Advanced Replication add-on/);
   doc.licensing.lines[0].tier = "Ultimate";
   assert.deepEqual(drLicensingIssues(doc, flows), []);
@@ -132,16 +132,53 @@ async function deckText(doc: ProposalDoc): Promise<string> {
   return text;
 }
 
-test("the deck carries a DR slide with each flow's replication and RPO", async () => {
+test("a bidirectional pair draws as one link", () => {
+  const pairs = drPairs(parseSizerScenario(drExport()).dr!.flows);
+  assert.equal(pairs.length, 1);
+  assert.deepEqual([pairs[0].a, pairs[0].b, pairs[0].reverse?.source], ["Site A", "Site B", "Site B"]);
+});
+
+test("the deck's DR slide shows the Sizer replication, the Metro witness and a linked source", async () => {
   const doc = buildProposalDoc(parseSizerScenario(drExport()));
-  const [ab] = drFlowsOf(doc);
-  doc.dr = { [drFlowKey(ab)]: { type: "nearsync", rpo: "5 minutes" } };
-  const text = await deckText(doc);
+  let text = await deckText(doc);
   assert.ok(text.includes("Disaster Recovery and Replication"));
-  assert.ok(text.includes("NearSync replication") && text.includes("RPO 5 minutes"));
-  assert.ok(text.includes("Async replication") && text.includes("RPO 1 hour"), "unset flows default to async at 1 hour");
+  assert.ok(text.includes("Replication as built in Nutanix Sizer"), "unset replication claims no type or RPO");
   assert.ok(text.includes("Capacity Sizer reserved for DR replicas: 12 physical cores"));
+
+  doc.drReplication = "metro";
+  text = await deckText(doc);
+  assert.ok(text.includes("Metro Availability with Witness") && text.includes("RPO 0"));
+  assert.ok(text.includes("WITNESS") && text.includes("Third failure domain"));
+  assert.ok(text.includes("Source: Nutanix Cloud Platform software options"));
 
   doc.hardwareOptions[0].layout = { differences: true, summary: true, clusters: true, dr: false, nodeSpecs: true, bom: true };
   assert.ok(!(await deckText(doc)).includes("Disaster Recovery and Replication"), "the layout can drop the slide");
+});
+
+test("licensing slides link the software options page", async () => {
+  const doc = buildProposalDoc(parseSizerScenario(drExport()));
+  doc.options.includeAllLicensingPages = true;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dr-links-"));
+  const cwd = process.cwd();
+  process.chdir(dir);
+  try {
+    await exportProposalToPptx(doc, null, {}, {}, {});
+  } finally {
+    process.chdir(cwd);
+  }
+  const zip = await JSZip.loadAsync(fs.readFileSync(path.join(dir, fs.readdirSync(dir)[0])));
+  const rels = await Promise.all(Object.keys(zip.files).filter((f) => /slides\/_rels\/slide\d+\.xml\.rels$/.test(f)).map((f) => zip.file(f)!.async("string")));
+  fs.rmSync(dir, { recursive: true, force: true });
+  const linked = rels.filter((r) => r.includes("https://www.nutanix.com/products/cloud-platform/software-options")).length;
+  assert.ok(linked >= 10, `expected every licensing slide to link the page, got ${linked}`);
+});
+
+test("the deck ends with a linked training slide before the close", async () => {
+  const doc = buildProposalDoc(parseSizerScenario(drExport()));
+  const text = await deckText(doc);
+  for (const t of ["Training and Enablement", "Nutanix Bootcamps (FREE)", "Nutanix Hybrid Cloud Fundamentals (NHCF)", "free NCP-MCI certification exam voucher", "Modernize Your Data Center"]) {
+    assert.ok(text.includes(t), t);
+  }
+  const slides = text.trim().split("\n");
+  assert.ok(slides[slides.length - 2].includes("Training and Enablement"), "training is the slide before Thank you");
 });

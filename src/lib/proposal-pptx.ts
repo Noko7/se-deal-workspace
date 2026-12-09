@@ -4,7 +4,8 @@ import {
   basePlatformLine,
   capacityRows,
   cpuSummary,
-  drPlanOf,
+  drPairs,
+  drReplicationOf,
   formatPct,
   hardwareRollup,
   implementationPlanOf,
@@ -23,6 +24,7 @@ import {
   type CurrentEnvironment,
   type HardwareOption,
   type ProposalDoc,
+  dealTypeOf,
 } from "./proposal-doc";
 import {
   environmentClusters,
@@ -32,13 +34,14 @@ import {
   osDistribution,
 } from "./proposal-environment";
 import { fmtRam } from "./sizer-format";
-import { sizerLicenseParts, type ProposalCluster, type ProposalScenario } from "./sizer-import";
+import { sizerLicenseParts, type DrFlow, type ProposalCluster, type ProposalScenario } from "./sizer-import";
 import { isBasePlatform, LICENSE_CATALOG, licenseSkuCode, type LicenseProductKey } from "./license-catalog";
 import { drivesPerNode, emptyDriveSlots, platformSpecFor } from "./hardware-images";
 import type { ProductKey } from "./nutanix-icons";
 import { allLicensingPages, licensingPagesFor, PRODUCT_LICENSING, type ProductLicensing } from "./product-editions";
 import type { Cell } from "./nci-editions";
-import { blankImplementationPlan, SUPPORT_PROGRAMS } from "./nci-editions";
+import { blankImplementationPlan, NCI_EDITIONS_SOURCE as SOFTWARE_OPTIONS_URL, SUPPORT_PROGRAMS } from "./nci-editions";
+import { TRAINING_BOOTCAMP, TRAINING_CLOSING, TRAINING_COURSES, TRAINING_COURSES_INTRO, TRAINING_RESOURCES } from "./proposal-training";
 
 // An image plus its intrinsic pixel dimensions, so the exporter can place it at
 // the correct aspect ratio (no stretching / squashing) regardless of the box.
@@ -99,6 +102,16 @@ const CAP_DETAIL_OFFSET = 0.84;
 // which spills overflow onto a bare slide with no title, rule or page number.
 // 17 rows at 0.24in plus the header fit the body area with room for a wrap.
 const MATRIX_ROWS_PER_PAGE = 17;
+
+// Footnote band under licensing slides: the linked source line sits on the
+// bottom, above the page footer; a long footnote stacks above it and costs the
+// capability table one row per wrapped line.
+const SOURCE_NOTE_BOTTOM = PAGE_H - 0.58;
+const SOURCE_LINE_H = 0.22;
+const FOOTNOTE_LINE_H = 0.15;
+const FOOTNOTE_CHARS_PER_LINE = 180; // 8.5pt across the content width
+const SOURCE_NOTE_INLINE_CHARS = 120;
+const footnoteLines = (text: string) => (text.length > SOURCE_NOTE_INLINE_CHARS ? Math.ceil(text.length / FOOTNOTE_CHARS_PER_LINE) : 0);
 
 const PART_WORDS = ["one", "two", "three", "four", "five", "six", "seven"];
 
@@ -395,7 +408,7 @@ export async function exportProposalToPptx(
     placeImage(slide, brand.wordmarkWhite, { x: 1.0, y: 0.7, w: 3.4, h: 0.5 }, "left", "middle");
     placeImage(slide, logo, { x: PAGE_W - 1.0 - 3.0, y: 0.62, w: 3.0, h: 0.7 }, "right", "middle");
 
-    slide.addText(doc.options?.externalStorage ? "STORAGE PROPOSAL" : "SOLUTION PROPOSAL", {
+    slide.addText(dealTypeOf(doc) === "refresh" ? "REFRESH PROPOSAL" : doc.options?.externalStorage ? "STORAGE PROPOSAL" : "SOLUTION PROPOSAL", {
       x: 1.0,
       y: 2.62,
       w: 11,
@@ -635,62 +648,87 @@ export async function exportProposalToPptx(
     hairline(slide, MARGIN, top + shown.length * PITCH, 10.4, NUTANIX.mist);
   }
 
-  // One row per replication flow: source cluster, the replication link with its
-  // RPO, target cluster, then what the replicas carry. Skipped when Sizer
+  // One row per cluster pair: the two clusters, a replication arrow each way
+  // carrying what that direction protects, and the replication and RPO the
+  // design uses. Metro adds the Witness above the pair. Skipped when Sizer
   // modelled no DR for this option.
   function addDrSlide(option: HardwareOption) {
     const dr = option.scenario.dr;
     if (!dr?.flows.length) return;
-    const MAX_FLOWS = 4;
-    const flows = dr.flows.slice(0, MAX_FLOWS);
+    const MAX_PAIRS = 2;
+    const allPairs = drPairs(dr.flows);
+    const pairs = allPairs.slice(0, MAX_PAIRS);
     const protectedVms = dr.flows.reduce((s, f) => s + f.vms, 0);
+    const replication = drReplicationOf(doc);
+    const type = replication ? replicationTypeOf(replication) : null;
+    const metro = replication === "metro";
     const slide = newSlide();
     addChrome(
       slide,
       multiOption ? `${option.label} · Resilience` : "Resilience",
       "Disaster Recovery and Replication",
-      `${dr.flows.length} replication ${dr.flows.length === 1 ? "flow" : "flows"} · ${fmtInt(protectedVms)} VMs protected`,
+      `${type ? `${type.label} · ${type.rpo}` : `${dr.flows.length} replication ${dr.flows.length === 1 ? "flow" : "flows"}`} · ${fmtInt(protectedVms)} VMs protected`,
     );
 
-    const FOOT_H = 0.62; // overhead line + source line
-    const pitch = Math.min(1.5, (BODY_BOTTOM - FOOT_H - BODY_TOP) / flows.length);
-    const boxW = 2.9;
-    const boxH = pitch - 0.26;
-    const linkX = MARGIN + boxW + 0.12;
-    const linkW = 2.86;
-    const targetX = linkX + linkW + 0.12;
-    const statsX = targetX + boxW + 0.3;
-    const statsW = MARGIN + CONTENT_W - statsX;
-    const base = basePlatformLine(doc);
+    const FOOT_H = 0.92; // facts line, licensing line, source line
+    const pitch = (BODY_BOTTOM - FOOT_H - BODY_TOP) / pairs.length;
+    const boxW = 2.7;
+    const witnessH = metro ? 0.56 : 0;
+    const witnessGap = metro ? 0.32 : 0;
+    const linkX = MARGIN + boxW + 0.2;
+    const linkW = CONTENT_W - 2 * boxW - 0.4;
+    const rightX = MARGIN + CONTENT_W - boxW;
 
-    const clusterBox = (x: number, y: number, kicker: string, name: string) => {
-      slide.addShape(SHAPE.rect, { x, y, w: boxW, h: boxH, fill: { color: TINT }, line: { color: NUTANIX.mist, width: 0.75 } });
+    const clusterBox = (x: number, y: number, h: number, kicker: string, name: string) => {
+      slide.addShape(SHAPE.rect, { x, y, w: boxW, h, fill: { color: TINT }, line: { color: NUTANIX.mist, width: 0.75 } });
       slide.addText(kicker, { x: x + 0.18, y: y + 0.1, w: boxW - 0.36, h: 0.24, fontFace: NUTANIX_FONT.body, fontSize: 8, bold: true, color: NUTANIX.purple, charSpacing: 1.2, valign: "middle" });
-      slide.addText(name, { x: x + 0.18, y: y + 0.36, w: boxW - 0.36, h: boxH - 0.46, fontFace: NUTANIX_FONT.heading, fontSize: 14, bold: true, color: NUTANIX.ink, valign: "top", fit: "shrink" });
+      slide.addText(name, { x: x + 0.18, y: y + 0.36, w: boxW - 0.36, h: h - 0.46, fontFace: NUTANIX_FONT.heading, fontSize: 14, bold: true, color: NUTANIX.ink, valign: "top", fit: "shrink" });
     };
+    const flowLabel = (f: DrFlow) => `${fmtInt(f.vms)} VMs · ${fmtInt(f.vCpus)} vCPU · ${fmtRam(f.ramGiB)} RAM · ${tib(f.storageTiB)}`;
 
-    flows.forEach((f, i) => {
-      const y = BODY_TOP + i * pitch;
-      const plan = drPlanOf(doc, f);
-      const type = replicationTypeOf(plan.type);
-      const rpo = type.defaultRpo === "0" ? "RPO 0" : `RPO ${plan.rpo.trim() || type.defaultRpo}`;
-      clusterBox(MARGIN, y, "SOURCE", f.source);
-      clusterBox(targetX, y, "DR TARGET", f.target);
+    pairs.forEach((p, i) => {
+      const rowY = BODY_TOP + i * pitch;
+      const boxY = rowY + witnessH + witnessGap;
+      const boxH = Math.min(1.7, pitch - 0.24 - witnessH - witnessGap);
+      if (metro) {
+        const wx = linkX + linkW / 2 - 1.35;
+        slide.addShape(SHAPE.rect, { x: wx, y: rowY, w: 2.7, h: witnessH, fill: { color: "FFFFFF" }, line: { color: NUTANIX.purple, width: 1 } });
+        slide.addText(
+          [
+            { text: "WITNESS", options: { bold: true, color: NUTANIX.purple, fontSize: 8, charSpacing: 1.2, breakLine: true } },
+            { text: "Third failure domain · automates failover", options: { color: NUTANIX.gray, fontSize: 9 } },
+          ],
+          { x: wx, y: rowY, w: 2.7, h: witnessH, fontFace: NUTANIX_FONT.body, align: "center", valign: "middle" },
+        );
+        // Stops at the top of the forward flow label so it never crosses text.
+        const labelTop = boxY + boxH / 2 - 0.6;
+        slide.addShape(SHAPE.line, { x: wx + 1.35, y: rowY + witnessH, w: 0, h: Math.max(0.08, labelTop - rowY - witnessH), line: { color: NUTANIX.purple, width: 0.75, dashType: "dash" } });
+      }
+      clusterBox(MARGIN, boxY, boxH, metro ? "SITE A" : "SOURCE", p.a);
+      clusterBox(rightX, boxY, boxH, metro ? "SITE B" : p.reverse ? "SITE B" : "DR TARGET", p.b);
 
-      const midY = y + boxH / 2;
-      slide.addText(type.label, { x: linkX, y: midY - 0.42, w: linkW, h: 0.32, fontFace: NUTANIX_FONT.heading, fontSize: 11, bold: true, color: NUTANIX.ink, align: "center", valign: "bottom" });
-      slide.addShape(SHAPE.line, { x: linkX + 0.1, y: midY, w: linkW - 0.2, h: 0, line: { color: NUTANIX.purple, width: 1.5, endArrowType: "triangle" } });
-      slide.addText(rpo, { x: linkX, y: midY + 0.08, w: linkW, h: 0.3, fontFace: NUTANIX_FONT.body, fontSize: 10, bold: true, color: NUTANIX.purple, align: "center", valign: "top" });
-
-      const stats = [
-        `${fmtInt(f.vms)} VMs  ·  ${fmtInt(f.vCpus)} vCPU`,
-        `${fmtRam(f.ramGiB)} RAM  ·  ${tib(f.storageTiB)} protected`,
-        `Licensing: ${replicationRequirement(base, plan.type)}`,
-      ];
-      slide.addText(
-        stats.map((t, j) => ({ text: t, options: { breakLine: j < stats.length - 1, color: j < 2 ? NUTANIX.ink : NUTANIX.gray, fontSize: j < 2 ? 11 : 9 } })),
-        { x: statsX, y, w: statsW, h: boxH, fontFace: NUTANIX_FONT.body, valign: "middle", lineSpacingMultiple: 1.15, fit: "shrink" },
-      );
+      const midY = boxY + boxH / 2;
+      const fwdY = midY - 0.3;
+      const revY = midY + 0.3;
+      slide.addText(flowLabel(p.forward), { x: linkX, y: fwdY - 0.3, w: linkW, h: 0.26, fontFace: NUTANIX_FONT.body, fontSize: 9, color: NUTANIX.ink, align: "center", valign: "bottom", fit: "shrink" });
+      slide.addShape(SHAPE.line, { x: linkX + 0.1, y: fwdY, w: linkW - 0.2, h: 0, line: { color: NUTANIX.purple, width: 1.5, endArrowType: "triangle" } });
+      slide.addText(type ? `${type.label}  ·  ${type.rpo}` : "Replication as built in Nutanix Sizer", {
+        x: linkX,
+        y: midY - 0.16,
+        w: linkW,
+        h: 0.32,
+        fontFace: NUTANIX_FONT.heading,
+        fontSize: 11,
+        bold: true,
+        color: NUTANIX.purple,
+        align: "center",
+        valign: "middle",
+        fit: "shrink",
+      });
+      if (p.reverse) {
+        slide.addShape(SHAPE.line, { x: linkX + 0.1, y: revY, w: linkW - 0.2, h: 0, line: { color: NUTANIX.purple, width: 1.5, beginArrowType: "triangle" } });
+        slide.addText(flowLabel(p.reverse), { x: linkX, y: revY + 0.04, w: linkW, h: 0.26, fontFace: NUTANIX_FONT.body, fontSize: 9, color: NUTANIX.ink, align: "center", valign: "top", fit: "shrink" });
+      }
     });
 
     const footY = BODY_BOTTOM - FOOT_H;
@@ -698,22 +736,40 @@ export async function exportProposalToPptx(
     const facts = [
       ...(oh ? [`Capacity Sizer reserved for DR replicas: ${fmtInt(oh.cores)} physical cores · ${fmtRam(oh.ramGiB)} RAM · ${tib(oh.storageTiB)} storage`] : []),
       ...(dr.localSnapshotWorkloads ? [`Local snapshots on ${fmtInt(dr.localSnapshotWorkloads)} workloads`] : []),
-      ...(dr.flows.length > MAX_FLOWS ? [`${dr.flows.length - MAX_FLOWS} more ${dr.flows.length - MAX_FLOWS === 1 ? "flow" : "flows"} in the sizing`] : []),
+      ...(allPairs.length > MAX_PAIRS ? [`${allPairs.length - MAX_PAIRS} more site ${allPairs.length - MAX_PAIRS === 1 ? "pair" : "pairs"} in the sizing`] : []),
     ];
     hairline(slide, MARGIN, footY, CONTENT_W, NUTANIX.mist);
     if (facts.length) {
       slide.addText(facts.join("   ·   "), { x: MARGIN, y: footY + 0.06, w: CONTENT_W, h: 0.28, fontFace: NUTANIX_FONT.body, fontSize: 9.5, color: NUTANIX.ink, valign: "middle", fit: "shrink" });
     }
-    slide.addText("Flows and replica capacity from the Nutanix Sizer export. Replication type and RPO are the design's targets; Sizer does not export them.", {
-      x: MARGIN,
-      y: footY + 0.34,
-      w: CONTENT_W,
-      h: 0.26,
-      fontFace: NUTANIX_FONT.body,
-      fontSize: 8.5,
-      color: NUTANIX.slate,
-      valign: "middle",
-    });
+    if (replication) {
+      slide.addText(`Licensing: ${replicationRequirement(basePlatformLine(doc), replication)}. Quoted: ${basePlatformLabel(doc)}.`, {
+        x: MARGIN,
+        y: footY + 0.34,
+        w: CONTENT_W,
+        h: 0.26,
+        fontFace: NUTANIX_FONT.body,
+        fontSize: 9.5,
+        color: NUTANIX.gray,
+        valign: "middle",
+        fit: "shrink",
+      });
+    }
+    addSourceNote(slide, "Flows and replica capacity from the Nutanix Sizer export.", footY + 0.88);
+  }
+
+  // Linked source line for anything drawn from the software options page, at
+  // the bottom of the footnote band. A short lead shares the link's line; a
+  // long one (capability footnotes) gets its own box directly above it.
+  function addSourceNote(slide: Slide, lead: string, bottom = SOURCE_NOTE_BOTTOM) {
+    const linkRun = { text: "Source: Nutanix Cloud Platform software options", options: { color: NUTANIX.purple, hyperlink: { url: SOFTWARE_OPTIONS_URL, tooltip: SOFTWARE_OPTIONS_URL } } };
+    const style = { x: MARGIN, w: CONTENT_W, fontFace: NUTANIX_FONT.body, fontSize: 8.5, color: NUTANIX.slate };
+    const inline = lead.length <= SOURCE_NOTE_INLINE_CHARS;
+    slide.addText([...(inline && lead ? [{ text: `${lead}  `, options: {} }] : []), linkRun], { ...style, y: bottom - SOURCE_LINE_H, h: SOURCE_LINE_H, valign: "middle" });
+    if (!inline) {
+      const h = footnoteLines(lead) * FOOTNOTE_LINE_H;
+      slide.addText(lead, { ...style, y: bottom - SOURCE_LINE_H - h, h, valign: "bottom" });
+    }
   }
 
   function addOptionDivider(option: HardwareOption) {
@@ -1580,10 +1636,7 @@ export async function exportProposalToPptx(
       autoPage: false,
     });
 
-    slide.addText(
-      "Software scope for the proposed design. NCI is licensed per physical CPU core; add-on products follow their own metering. Commercial pricing is provided in a separate quote.",
-      { x: MARGIN, y: PAGE_H - 0.88, w: CONTENT_W, h: 0.3, fontFace: NUTANIX_FONT.body, fontSize: 9.5, color: NUTANIX.slate, valign: "middle" },
-    );
+    addSourceNote(slide, "Software scope, metered as Nutanix publishes each product. Commercial pricing is in a separate quote.");
   }
 
   // The tier ladder. Tiers stack as full-width rows on a 2fr/4fr/5fr split
@@ -1659,16 +1712,7 @@ export async function exportProposalToPptx(
       });
     });
 
-    slide.addText(`Source: ${lic.source}`, {
-      x: MARGIN,
-      y: PAGE_H - 0.88,
-      w: CONTENT_W,
-      h: 0.3,
-      fontFace: NUTANIX_FONT.body,
-      fontSize: 8.5,
-      color: NUTANIX.slate,
-      valign: "middle",
-    });
+    addSourceNote(slide, "");
   }
 
   function matrixCell(v: Cell): { text: string; color: string } {
@@ -1681,7 +1725,8 @@ export async function exportProposalToPptx(
 
   function paginateSections(lic: ProductLicensing): ProductLicensing["sections"][] {
     // A section taller than a page is split so the table never runs off the slide.
-    const maxRows = MATRIX_ROWS_PER_PAGE - 1;
+    const rowsPerPage = MATRIX_ROWS_PER_PAGE - footnoteLines(lic.footnote ?? "");
+    const maxRows = rowsPerPage - 1;
     const sections = lic.sections.flatMap((s) => {
       if (s.rows.length <= maxRows) return [s];
       const parts: ProductLicensing["sections"] = [];
@@ -1695,7 +1740,7 @@ export async function exportProposalToPptx(
     let rows = 0;
     for (const section of sections) {
       const needed = 1 + section.rows.length; // section heading + its rows
-      if (rows + needed > MATRIX_ROWS_PER_PAGE && current.length) {
+      if (rows + needed > rowsPerPage && current.length) {
         pages.push(current);
         current = [];
         rows = 0;
@@ -1811,18 +1856,7 @@ export async function exportProposalToPptx(
       valign: "middle",
     });
 
-    if (lic.footnote) {
-      slide.addText(lic.footnote, {
-        x: MARGIN,
-        y: PAGE_H - 0.88,
-        w: CONTENT_W,
-        h: 0.3,
-        fontFace: NUTANIX_FONT.body,
-        fontSize: 8.5,
-        color: NUTANIX.slate,
-        valign: "middle",
-      });
-    }
+    addSourceNote(slide, lic.footnote ?? "");
   }
 
   function addSupportPrograms() {
@@ -2032,7 +2066,74 @@ export async function exportProposalToPptx(
     hairline(slide, MARGIN, BODY_TOP + items.length * PITCH, 9.6, NUTANIX.mist);
   }
 
-  // --- 7. Close --------------------------------------------------------------
+  // --- 7. Training ------------------------------------------------------------
+  addTrainingSlide();
+
+  // Free bootcamp across the top, the two courses as side-by-side cards with
+  // self-paced and instructor-led columns, then further resources. Every name
+  // links to its Nutanix page.
+  function addTrainingSlide() {
+    const slide = newSlide();
+    addChrome(slide, "Enablement", "Training and Enablement", "Here are some training options.");
+    const link = (text: string, url: string, size: number) => ({
+      text,
+      options: { bold: true, color: NUTANIX.purple, fontSize: size, hyperlink: { url, tooltip: url } },
+    });
+
+    slide.addText([link(TRAINING_BOOTCAMP.name, TRAINING_BOOTCAMP.url, 13)], { x: MARGIN, y: BODY_TOP, w: CONTENT_W, h: 0.28, fontFace: NUTANIX_FONT.heading, valign: "middle" });
+    slide.addText(TRAINING_BOOTCAMP.description, { x: MARGIN, y: BODY_TOP + 0.28, w: CONTENT_W, h: 0.38, fontFace: NUTANIX_FONT.body, fontSize: 10.5, color: NUTANIX.ink, valign: "top" });
+    slide.addText(TRAINING_COURSES_INTRO, { x: MARGIN, y: BODY_TOP + 0.68, w: CONTENT_W, h: 0.26, fontFace: NUTANIX_FONT.body, fontSize: 10, color: NUTANIX.gray, valign: "middle" });
+
+    // Rows below are budgeted to end by BODY_BOTTOM: cards 2.30, resources 2 x 0.44
+    // (each may wrap to two lines), closing line 0.30.
+    const cardY = BODY_TOP + 0.98;
+    const cardH = 2.3;
+    const gap = 0.3;
+    const cardW = (CONTENT_W - gap) / 2;
+    TRAINING_COURSES.forEach((course, i) => {
+      const x = MARGIN + i * (cardW + gap);
+      slide.addShape(SHAPE.rect, { x, y: cardY, w: cardW, h: cardH, fill: { color: TINT }, line: { color: NUTANIX.mist, width: 0.75 } });
+      slide.addText(course.level.toUpperCase(), { x: x + 0.2, y: cardY + 0.12, w: cardW - 0.4, h: 0.22, fontFace: NUTANIX_FONT.body, fontSize: 8, bold: true, color: NUTANIX.purple, charSpacing: 1.2, valign: "middle" });
+      slide.addText([link(course.name, course.url, 12)], { x: x + 0.2, y: cardY + 0.36, w: cardW - 0.4, h: 0.32, fontFace: NUTANIX_FONT.heading, valign: "middle", fit: "shrink" });
+      const colW = (cardW - 0.5) / course.formats.length;
+      course.formats.forEach((f, j) => {
+        const cx = x + 0.2 + j * (colW + 0.1);
+        slide.addText(f.title, { x: cx, y: cardY + 0.74, w: colW, h: 0.26, fontFace: NUTANIX_FONT.body, fontSize: 10, bold: true, color: NUTANIX.ink, valign: "middle" });
+        slide.addText(
+          f.points.map((p, k) => ({ text: p, options: { bullet: { indent: 10 }, breakLine: k < f.points.length - 1 } })),
+          { x: cx, y: cardY + 1.0, w: colW, h: cardH - 1.06, fontFace: NUTANIX_FONT.body, fontSize: 9, color: NUTANIX.ink, valign: "top", lineSpacingMultiple: 1.05 },
+        );
+      });
+    });
+
+    const resY = cardY + cardH + 0.1;
+    const RES_PITCH = 0.44;
+    slide.addText("MORE RESOURCES", { x: MARGIN, y: resY, w: CONTENT_W, h: 0.22, fontFace: NUTANIX_FONT.body, fontSize: 8, bold: true, color: NUTANIX.purple, charSpacing: 1.2, valign: "middle" });
+    TRAINING_RESOURCES.forEach((r, i) => {
+      slide.addText([link(r.name, r.url, 10.5), { text: `  ${r.note}`, options: { color: NUTANIX.ink, fontSize: 10 } }], {
+        x: MARGIN,
+        y: resY + 0.24 + i * RES_PITCH,
+        w: CONTENT_W,
+        h: RES_PITCH - 0.02,
+        fontFace: NUTANIX_FONT.body,
+        valign: "middle",
+        fit: "shrink",
+      });
+    });
+    slide.addText(TRAINING_CLOSING, {
+      x: MARGIN,
+      y: resY + 0.24 + TRAINING_RESOURCES.length * RES_PITCH,
+      w: CONTENT_W,
+      h: 0.3,
+      fontFace: NUTANIX_FONT.body,
+      fontSize: 10,
+      color: NUTANIX.gray,
+      valign: "middle",
+      fit: "shrink",
+    });
+  }
+
+  // --- 8. Close --------------------------------------------------------------
   {
     const slide = newSlide();
     slide.background = { color: NUTANIX.deepPurple };

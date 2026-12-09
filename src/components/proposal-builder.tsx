@@ -9,14 +9,11 @@ import { parseOptionFile } from "@/lib/proposal-option-bundle";
 import {
   addHardwareOption,
   applyDealMode,
-  applyDealType,
   applyOptionManifests,
   buildConfigReview,
   buildProposalDoc,
   basePlatformLine,
   configReviewOf,
-  dealTitle,
-  dealTypeOf,
   drFlowKey,
   drFlowsOf,
   drLicensingIssues,
@@ -39,7 +36,6 @@ import {
   setRecommendedOption,
   vdiLicensingIssues,
   type CurrentEnvironment,
-  type DealType,
   type DrFlowPlan,
   type OptionManifest,
   type ProposalDoc,
@@ -494,9 +490,13 @@ export function ProposalBuilder({ defaultSe }: { defaultSe: string }) {
               className="text-sm font-semibold tracking-tight text-charcoal-900"
               onCommit={(v) =>
                 patch((d) => {
-                  const dealType = dealTypeOf(d);
-                  if (d.meta.title === dealTitle(dealType, d.meta.customer)) {
-                    d.meta.title = dealTitle(dealType, v);
+                  const defaultTitle = d.options.externalStorage
+                    ? `Nutanix with External Storage Proposal for ${d.meta.customer}`
+                    : `Nutanix Solution Proposal for ${d.meta.customer}`;
+                  if (d.meta.title === defaultTitle) {
+                    d.meta.title = d.options.externalStorage
+                      ? `Nutanix with External Storage Proposal for ${v}`
+                      : `Nutanix Solution Proposal for ${v}`;
                   }
                   const prev = d.meta.customer;
                   if (d.review && prev && v && prev !== v) {
@@ -587,21 +587,20 @@ export function ProposalBuilder({ defaultSe }: { defaultSe: string }) {
           </Section>
 
           <Section title="Deal type" icon={<FileText className="h-4 w-4" />} defaultOpen>
-            {/* Switching the deal type reframes the customer-facing copy. */}
+            {/* Switching to external storage reframes the customer-facing copy. */}
             <div>
               <p className="mb-1 text-[11px] font-semibold text-charcoal-600">Deal type</p>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2">
                 {([
-                  ["new", "Full platform"],
-                  ["externalStorage", "External storage"],
-                  ["refresh", "Refresh"],
-                ] as const satisfies readonly (readonly [DealType, string])[]).map(([type, label]) => {
-                  const selected = dealTypeOf(doc) === type;
+                  [false, "Full platform"],
+                  [true, "External storage"],
+                ] as const).map(([ext, label]) => {
+                  const selected = Boolean(doc.options?.externalStorage) === ext;
                   return (
                     <button
                       key={label}
                       type="button"
-                      onClick={() => setDoc((d) => (d ? applyDealType(d, type) : d))}
+                      onClick={() => setDoc((d) => (d ? applyDealMode(d, ext) : d))}
                       aria-pressed={selected}
                       className={toggleClass(selected)}
                     >
@@ -613,12 +612,8 @@ export function ProposalBuilder({ defaultSe }: { defaultSe: string }) {
                   );
                 })}
               </div>
-              <p className="mt-1 text-[11px] text-charcoal-400">
-                {dealTypeOf(doc) === "refresh"
-                  ? "Refresh frames the narrative around an existing Nutanix customer moving onto new hardware. Upload the customer's Nutanix Collector or Insights-derived export under Current environment to show current versus future state."
-                  : "External storage reframes the narrative around Nutanix compute (AHV) running against an external enterprise array."}
-              </p>
-              {dealTypeOf(doc) === "externalStorage" ? (
+              <p className="mt-1 text-[11px] text-charcoal-400">External storage reframes the narrative around Nutanix compute (AHV) running against an external enterprise array.</p>
+              {doc.options?.externalStorage ? (
                 <div className="mt-2">
                   <p className="mb-1 text-[11px] font-semibold text-charcoal-600">External storage array</p>
                   <div className="grid grid-cols-2 gap-2">

@@ -75,12 +75,32 @@ function cellToString(v: ExcelJS.CellValue): string {
   return String(v).trim();
 }
 
+type FileKind = "zip" | "ole" | "markup" | "text";
+
+// Sniff the real format from the leading bytes. File names and MIME types lie:
+// Salesforce ".xls" exports are often HTML or legacy BIFF, and Windows reports
+// plain .csv files as application/vnd.ms-excel.
+function sniffKind(bytes: Uint8Array): FileKind {
+  if (bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04) return "zip";
+  if (bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0) return "ole";
+  const head = new TextDecoder().decode(bytes.subarray(0, 512)).replace(/^\uFEFF/, "").trimStart();
+  if (head.startsWith("<")) return "markup";
+  return "text";
+}
+
 /** Read an uploaded Part 3 file (Excel or CSV) into a raw grid of rows. */
 export async function readTabularFile(file: File): Promise<string[][]> {
-  const name = file.name.toLowerCase();
-  const looksExcel = /\.xlsx?$/.test(name) || /sheet|excel/i.test(file.type);
-  if (looksExcel) {
-    const buf = await file.arrayBuffer();
+  const buf = await file.arrayBuffer();
+  const kind = sniffKind(new Uint8Array(buf));
+  if (kind === "ole" || kind === "markup") {
+    const XLSX = await import("xlsx");
+    const wb = XLSX.read(new Uint8Array(buf), { type: "array", cellDates: true });
+    const ws = wb.Sheets[wb.SheetNames[0]];
+    if (!ws) return [];
+    const grid = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, raw: false, defval: "", blankrows: true });
+    return grid.map((row) => row.map((v) => String(v ?? "").trim()));
+  }
+  if (kind === "zip") {
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(buf);
     const ws = wb.worksheets[0];
@@ -95,7 +115,7 @@ export async function readTabularFile(file: File): Promise<string[][]> {
     }
     return rows;
   }
-  return parseCsvRows(await file.text());
+  return parseCsvRows(new TextDecoder().decode(buf));
 }
 
 export type HardwareParseResult = { rows: HardwareRow[]; missing: HardwareFieldKey[]; headerFound: boolean };

@@ -49,6 +49,11 @@ export type HardwareVendor = "Nutanix" | "Dell" | "Cisco" | "HPE" | "Lenovo" | "
 export type ExternalStorageVendor = "Pure Storage" | "Dell PowerStore";
 export const EXTERNAL_STORAGE_VENDORS: ExternalStorageVendor[] = ["Pure Storage", "Dell PowerStore"];
 
+// The deal framing that drives the customer-facing copy. "refresh" is an
+// existing Nutanix customer replacing aging hardware on the platform they run.
+export type DealType = "new" | "externalStorage" | "refresh";
+export const DEAL_TYPES: DealType[] = ["new", "externalStorage", "refresh"];
+
 // A parsed customer environment plus where it came from. The parse itself is
 // the Simple Sizer's `ParsedEnvironment`, reused verbatim so the proposal and
 // the sizer can never disagree about what an export says.
@@ -129,6 +134,9 @@ export type ProposalDoc = {
     // running against an external enterprise array, which reframes the copy.
     externalStorage: boolean;
     externalStorageVendor: ExternalStorageVendor;
+    // Absent on docs saved before refresh existed; read it via dealTypeOf().
+    // externalStorage stays in step (true only for "externalStorage").
+    dealType?: DealType;
   };
   // Always at least one entry. doc.scenario mirrors the recommended option.
   hardwareOptions: HardwareOption[];
@@ -566,19 +574,83 @@ function failoverClause(scenario: ProposalScenario): string {
   return pct == null ? "" : ` Retains ~${Math.round(pct)}% capacity after a single node failure.`;
 }
 
+/** The generated proposal title for a deal type. */
+export function dealTitle(dealType: DealType, customer: string): string {
+  if (dealType === "refresh") return `Nutanix Infrastructure Refresh Proposal for ${customer}`;
+  if (dealType === "externalStorage") return `Nutanix with External Storage Proposal for ${customer}`;
+  return `Nutanix Solution Proposal for ${customer}`;
+}
+
+/** The doc's deal type; docs saved before dealType existed derive it from externalStorage. */
+export function dealTypeOf(doc: Pick<ProposalDoc, "options">): DealType {
+  const t = doc.options?.dealType;
+  if (t && DEAL_TYPES.includes(t)) return t;
+  return doc.options?.externalStorage ? "externalStorage" : "new";
+}
+
+// Today's estate as refresh current-state bullets, read straight from the
+// uploaded export. Null when no export (or an empty one) is attached.
+function refreshCurrentState(environment: CurrentEnvironment | null | undefined): string[] | null {
+  const p = environment?.parsed;
+  if (!p || p.hosts <= 0) return null;
+  const clusters = p.clusters === 1 ? "1 cluster" : `${fmtInt(p.clusters)} clusters`;
+  return [
+    `${fmtInt(p.hosts)} hosts across ${clusters} running ${fmtInt(p.totalVms)} VMs today`,
+    `${fmtInt(p.totalCpuCores)} CPU cores and ${fmtInt(p.totalMemoryGiB)} GB memory in service`,
+    "Existing hardware approaching end of support",
+  ];
+}
+
 export function proposalNarrative(
   scenario: ProposalScenario,
-  externalStorage: boolean,
+  dealType: DealType | boolean,
   storageVendor: ExternalStorageVendor = "Pure Storage",
+  environment: CurrentEnvironment | null = null,
 ): ProposalNarrative {
   const t = scenario.totals;
   const customer = scenario.meta.customer;
   const clusterLine = scenario.clusters.length === 1 ? "a single cluster" : `${t.clusters} clusters`;
   const usable = tib(t.ssdTiB + t.hddTiB);
+  const type: DealType = typeof dealType === "boolean" ? (dealType ? "externalStorage" : "new") : dealType;
 
-  if (externalStorage) {
+  if (type === "refresh") {
+    // Cross-Cluster Live Migration is an NCI Pro and Ultimate capability.
+    const liveMigration = detectEdition(scenario) !== "Starter";
     return {
-      title: `Nutanix with External Storage Proposal for ${customer}`,
+      title: dealTitle("refresh", customer),
+      executiveSummary:
+        `${customer}: a refresh of the existing Nutanix environment onto ${fmtInt(t.nodes)} new nodes across ${clusterLine} -- ` +
+        `${fmtInt(t.cores)} CPU cores, ${fmtInt(t.ramGiB)} GB memory, ${usable} usable capacity.` +
+        failoverClause(scenario) +
+        ` New nodes join the running cluster and older nodes retire without downtime, so workloads, tools and ` +
+        `operations carry forward on supported hardware with room to grow.`,
+      challengesIntro: "Current setup:",
+      challenges: {
+        technical: ["Existing nodes are aging and approaching end of support", "Limited CPU, memory and storage headroom for growth", "Older hardware may not support upcoming software releases"],
+        operational: ["Aging hardware adds risk to routine maintenance", "Capacity planning is constrained by the current footprint"],
+        financial: ["Extended support on aging hardware adds cost each year", "Growth forces unplanned hardware purchases"],
+      },
+      benefitsIntro: "Proposed design:",
+      benefits: {
+        technical: ["New nodes added online with Cluster Grow/Shrink", "Heterogeneous clusters mix node generations during the transition", "LCM keeps software and firmware current with rolling upgrades"],
+        operational: [
+          "Same Nutanix operations the team runs today, managed in Prism Central",
+          liveMigration ? "Cross-Cluster Live Migration moves running VMs to new clusters" : "Older nodes removed non-disruptively once workloads move",
+        ],
+        financial: ["NCI licenses are portable across hardware platforms", "1 through 5-year term options"],
+      },
+      currentState: refreshCurrentState(environment) ?? ["Hardware approaching end of support", "Limited headroom for growth", "Software currency tied to aging hardware"],
+      proposedState: [
+        `${fmtInt(t.nodes)} new nodes, ${usable} usable capacity`,
+        "Headroom for growth on supported hardware",
+        "Software and firmware kept current with LCM",
+      ],
+    };
+  }
+
+  if (type === "externalStorage") {
+    return {
+      title: dealTitle("externalStorage", customer),
       executiveSummary:
         `${customer}: ${fmtInt(t.nodes)} Nutanix compute nodes across ${clusterLine} running AHV, ` +
         `sized for ${fmtInt(t.cores)} CPU cores and ${fmtInt(t.ramGiB)} GB memory. Primary storage stays on the ` +
@@ -606,7 +678,7 @@ export function proposalNarrative(
   }
 
   return {
-    title: `Nutanix Solution Proposal for ${customer}`,
+    title: dealTitle("new", customer),
     executiveSummary:
       `${customer}: ${fmtInt(t.nodes)} nodes across ${clusterLine} on Nutanix Cloud Infrastructure (NCI) with AHV -- ` +
       `${fmtInt(t.cores)} CPU cores, ${fmtInt(t.ramGiB)} GB memory, ${usable} usable capacity.` +
@@ -639,11 +711,20 @@ export function applyDealMode(
   externalStorage: boolean,
   storageVendor: ExternalStorageVendor = doc.options?.externalStorageVendor ?? "Pure Storage",
 ): ProposalDoc {
-  const n = proposalNarrative(doc.scenario, externalStorage, storageVendor);
+  return applyDealType(doc, externalStorage ? "externalStorage" : "new", storageVendor);
+}
+
+/** Switch the deal type and regenerate the narrative copy for it. */
+export function applyDealType(
+  doc: ProposalDoc,
+  dealType: DealType,
+  storageVendor: ExternalStorageVendor = doc.options?.externalStorageVendor ?? "Pure Storage",
+): ProposalDoc {
+  const n = proposalNarrative(doc.scenario, dealType, storageVendor, doc.environment);
   return {
     ...doc,
     meta: { ...doc.meta, title: n.title },
-    options: { ...doc.options, externalStorage, externalStorageVendor: storageVendor },
+    options: { ...doc.options, dealType, externalStorage: dealType === "externalStorage", externalStorageVendor: storageVendor },
     executiveSummary: n.executiveSummary,
     challengesIntro: n.challengesIntro,
     challenges: n.challenges,
@@ -703,6 +784,7 @@ export function buildProposalDoc(scenario: ProposalScenario, sourceFile: string 
       includeAllLicensingPages: false,
       externalStorage: externalStorageDetected,
       externalStorageVendor: detectedVendor,
+      dealType: externalStorageDetected ? "externalStorage" : "new",
     },
     contacts: [
       { name: scenario.meta.se, title: "Systems Engineer", email: scenario.meta.seEmail ?? "", phone: "" },
@@ -790,6 +872,15 @@ export function configReviewOf(doc: ProposalDoc): ConfigReview {
 
 /** Attach (or replace) the customer's current estate on a proposal. */
 export function setEnvironment(doc: ProposalDoc, environment: CurrentEnvironment | null): ProposalDoc {
+  // A refresh deal's current state describes the uploaded estate. Regenerate it
+  // only while it is still the generated default, so SE edits are never lost.
+  if (dealTypeOf(doc) === "refresh") {
+    const vendor = doc.options?.externalStorageVendor ?? "Pure Storage";
+    const before = proposalNarrative(doc.scenario, "refresh", vendor, doc.environment).currentState;
+    if (JSON.stringify(doc.currentState) === JSON.stringify(before)) {
+      doc.currentState = proposalNarrative(doc.scenario, "refresh", vendor, environment).currentState;
+    }
+  }
   doc.environment = environment;
   return doc;
 }

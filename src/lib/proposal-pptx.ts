@@ -395,7 +395,7 @@ export async function exportProposalToPptx(
     placeImage(slide, brand.wordmarkWhite, { x: 1.0, y: 0.7, w: 3.4, h: 0.5 }, "left", "middle");
     placeImage(slide, logo, { x: PAGE_W - 1.0 - 3.0, y: 0.62, w: 3.0, h: 0.7 }, "right", "middle");
 
-    slide.addText(doc.options?.externalStorage ? "STORAGE PROPOSAL" : "SOLUTION PROPOSAL", {
+    slide.addText(doc.options?.dealType === "refresh" ? "REFRESH PROPOSAL" : doc.options?.externalStorage ? "STORAGE PROPOSAL" : "SOLUTION PROPOSAL", {
       x: 1.0,
       y: 2.62,
       w: 11,

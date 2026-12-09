@@ -213,7 +213,7 @@ export function ProposalTwoPager({
       {/* Page 1 */}
       <Page pageNo={1} customer={doc.meta.customer}>
         <div className="mb-4">
-          <p className="text-[10px] font-semibold tracking-[0.18em]" style={{ color: PURPLE }}>{doc.options?.externalStorage ? "STORAGE PROPOSAL" : "SOLUTION PROPOSAL"}</p>
+          <p className="text-[10px] font-semibold tracking-[0.18em]" style={{ color: PURPLE }}>{doc.options?.dealType === "refresh" ? "REFRESH PROPOSAL" : doc.options?.externalStorage ? "STORAGE PROPOSAL" : "SOLUTION PROPOSAL"}</p>
           {canEdit ? (
             <div className="mt-0.5 text-[24px] font-extrabold leading-tight text-charcoal-900">
               <EditableText value={doc.meta.title} fontStyle={{ fontSize: 24, fontWeight: 800, lineHeight: 1.2 }} onCommit={(v) => patch!((d) => ((d.meta.title = v), d))} />

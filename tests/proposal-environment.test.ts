@@ -327,17 +327,47 @@ describe("migrationComparison", () => {
     assert.equal(rows.find((r) => r.metric === "Servers")?.delta, "1 more server");
   });
 
-  it("does not difference figures that sit on different bases", () => {
+  it("does not difference raw storage or VM counts against today", () => {
     const rows = migrationComparison(currentEnv(parsed), scenario({ vmCount: 400 }));
-    // Allocated-today against Sizer-reported capacity, and estate VM count
-    // against the workload a scenario was sized for, are not like-for-like.
-    // Both rows show each side and explain why, but neither invents a delta.
-    for (const metric of ["Storage", "Virtual machines"]) {
-      const row = rows.find((r) => r.metric === metric);
-      assert.ok(row, `${metric} row missing`);
-      assert.equal(row.delta, null, `${metric} must not carry a delta`);
-      assert.ok(row.note && row.note.length > 0, `${metric} must explain its basis`);
-    }
+    // With no Sizer stats only raw is known: raw counts every RF copy, so it
+    // is labeled raw and never differenced against today's allocated figure.
+    const storage = rows.find((r) => r.metric === "Storage");
+    assert.ok(storage, "Storage row missing");
+    assert.equal(storage.delta, null);
+    assert.match(storage.proposed, /raw$/);
+    assert.match(storage.note ?? "", /raw drive capacity/);
+    const vms = rows.find((r) => r.metric === "Virtual machines");
+    assert.ok(vms);
+    assert.equal(vms.delta, null);
+    assert.ok(vms.note && vms.note.length > 0);
+  });
+
+  it("compares today's allocated storage with Sizer usable, and footnotes raw", () => {
+    const env = currentEnv(penv({ ...parsed, totalStorageTiB: 127.4, consumedStorageTiB: 60 }));
+    const s = scenario({ ssdTiB: 770 });
+    s.storage = { rawTiB: 770, usableTiB: 336, usableN1TiB: 300, rf: 2, workloadTiB: 130, drReplicaTiB: 40, snapshotTiB: 5 };
+    const rows = migrationComparison(env, s);
+    assert.ok(!rows.some((r) => r.metric === "Storage"));
+    const row = rows.find((r) => r.metric === "Usable storage");
+    assert.ok(row);
+    assert.equal(row.current, "140.1 TB allocated, 66 TB used");
+    assert.equal(row.proposed, "369.4 TB");
+    assert.equal(row.delta, "2.6x today's allocated");
+    // With Sizer's utilization in the export, the delta states that instead.
+    s.storage.utilizationPct = 58.3;
+    assert.equal(migrationComparison(env, s).find((r) => r.metric === "Usable storage")?.delta, "58% full as sized, DR copies and snapshots included");
+    assert.match(row.note ?? "", /RF2/);
+    assert.match(row.note ?? "", /846\.6 TB of raw drive capacity/);
+    assert.match(row.note ?? "", /DR replicas/);
+  });
+
+  it("shows primary VMs and footnotes the DR replica copies Sizer added", () => {
+    const env = currentEnv(penv({ ...parsed, totalVms: 146 }));
+    const s = scenario({ vmCount: 278 });
+    s.workloadVms = { primary: 146, replica: 132 };
+    const row = migrationComparison(env, s).find((r) => r.metric === "Virtual machines");
+    assert.equal(row?.proposed, "146");
+    assert.match(row?.note ?? "", /132 DR replica copies/);
   });
 
   it("drops the VM row when the Sizer export carried no VM count", () => {

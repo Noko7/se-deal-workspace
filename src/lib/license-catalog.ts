@@ -30,6 +30,10 @@ export type LicenseLine = {
   tier: string;
   qty: number;
   unit: string;
+  // Sizer cluster names this line licenses. Absent or empty means every
+  // cluster in the option, which is how every line was scoped before
+  // per-cluster licensing existed, so saved proposals read unchanged.
+  clusters?: string[];
 };
 
 export type CatalogEntry = {
@@ -262,5 +266,6 @@ export function newLicenseLine(product: LicenseProductKey, opts: Partial<License
     tier,
     qty: opts.qty ?? 0,
     unit: licenseUnit(product, tier),
+    ...(opts.clusters?.length ? { clusters: [...opts.clusters] } : {}),
   };
 }

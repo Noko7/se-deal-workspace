@@ -84,3 +84,19 @@ test("NCM quoted in Sizer is carried into the proposal's software scope", () => 
   const lines = buildProposalDoc(scenario, "dell.json").licensing.lines.map((l) => `${l.product} ${l.tier} ${l.qty}`);
   assert.deepEqual(lines, ["CloudInfrastructure Pro 48", "CloudManager Pro 48"]);
 });
+
+test("counts primary and DR replica VMs from the workload list", () => {
+  const withWorkloads = (workloads: Record<string, unknown>[]) => {
+    const raw = dellExport(DIMMS) as unknown as { scenario: Record<string, unknown> };
+    raw.scenario.sizingDetails = { workloadsRawData: { total: { vmCount: 278 }, workloads } };
+    return parseSizerScenario(raw);
+  };
+  const s = withWorkloads([
+    { name: "prod", numberOfVMs: 146, isDependentWorkload: false },
+    { name: "prod-dr", numberOfVMs: 132, isDependentWorkload: true },
+  ]);
+  assert.equal(s.totals.vmCount, 278);
+  assert.deepEqual(s.workloadVms, { primary: 146, replica: 132 });
+  // One workload without a count: no partial sum.
+  assert.equal(withWorkloads([{ name: "prod", numberOfVMs: 146 }, { name: "x" }]).workloadVms, null);
+});

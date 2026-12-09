@@ -17,6 +17,12 @@ import type { ClusterHardwareModel } from "@/lib/simple-sizer-core";
 import type { ProposalScenario } from "@/lib/sizer-import";
 import { fmtInt, fmtRam, fmtStorage } from "@/lib/sizer-format";
 
+const SOURCE_LABEL: Record<string, string> = {
+  rvtools: "RVTools",
+  collector_excel: "Nutanix Collector",
+  liveoptics: "LiveOptics",
+};
+
 /** Headline figures describing the estate as it runs today. */
 export type EnvironmentRollup = {
   datacenters: number | null;
@@ -27,7 +33,7 @@ export type EnvironmentRollup = {
   poweredOffVms: number;
   cpuCores: number;            // physical cores across all hosts
   memoryGiB: number;
-  storageTiB: number;          // provisioned/allocated, state which in a comment
+  storageTiB: number;          // allocated: sum of VM virtual disk capacity
   vcpuAllocated: number;
   vcpuPerCoreRatio: number;
   cpuUtilPct: number | null;
@@ -50,10 +56,9 @@ export function environmentRollup(env: CurrentEnvironment): EnvironmentRollup {
     poweredOffVms: p.poweredOff.vms,
     cpuCores: p.totalCpuCores,
     memoryGiB: p.totalMemoryGiB,
-    // Provisioned (allocated) VM storage: the parser fills both totalStorageTiB
-    // and aggStorageProvisionedTiB from the export's configured partition size,
-    // never from physical datastore capacity. Comparable to the proposal's
-    // usable capacity, and stated as such on the slide.
+    // Provisioned (allocated) VM storage: the sum of the VMs' virtual disk
+    // capacities, never datastore or array capacity. Comparable to the
+    // proposal's usable (logical, pre-reduction) capacity, not its raw.
     storageTiB: p.totalStorageTiB,
     vcpuAllocated: p.aggVcpu,
     vcpuPerCoreRatio: p.vcpuPcoreRatio,
@@ -178,12 +183,6 @@ export function migrationComparison(env: CurrentEnvironment, scenario: ProposalS
   const t = scenario.totals;
   const rows: MigrationRow[] = [];
 
-  // Sum of both storage tiers as the Sizer export reports them. Deliberately NOT
-  // called usable: whether that export field is raw drive capacity or a
-  // post-replication figure is unverified, so this module states where the
-  // number came from instead of asserting what it means.
-  const proposedStorageTiB = t.ssdTiB + t.hddTiB;
-
   // Servers: physical hosts today against proposed Nutanix nodes.
   rows.push({
     metric: "Servers",
@@ -209,22 +208,55 @@ export function migrationComparison(env: CurrentEnvironment, scenario: ProposalS
     delta: memDiff === 0 ? "no change" : `${fmtRam(Math.abs(memDiff))} ${memDiff < 0 ? "less" : "more"}`,
   });
 
-  // The two storage figures are not like-for-like: today's is what the guests
-  // have allocated, the proposal's is what the Sizer export reports for the
-  // build. The comparison still answers the question an SE is asked (does
-  // today's data fit?), so it stays, but the basis is spelled out rather than
-  // implied by putting two numbers side by side.
-  const storageDiffTiB = proposedStorageTiB - p.totalStorageTiB;
-  rows.push({
-    metric: "Storage",
-    current: fmtStorage(p.totalStorageTiB),
-    proposed: fmtStorage(proposedStorageTiB),
-    // No delta. Subtracting a figure of one basis from a figure of another
-    // produces a number that looks authoritative and means nothing, which is
-    // the worst outcome on a slide a customer will read closely.
-    delta: null,
-    note: "Storage today is capacity allocated to VMs in the export. The proposed figure is the capacity reported by the Sizer scenario, on a different basis, so the two are shown side by side rather than differenced.",
-  });
+  // Storage is compared on one basis: logical capacity before data reduction.
+  // Today is the virtual disk capacity allocated to VMs (the parser reads the
+  // same thing from RVTools vDisk, Collector vDisk and LiveOptics VMs, never
+  // datastore or array capacity, which these exports do not see). Proposed is
+  // Sizer's usable extent store at the container RF. Raw drive capacity is a
+  // different basis (before RF copies and CVM overhead), so it is never the
+  // headline against today; it goes in the footnote.
+  const st = scenario.storage ?? null;
+  const rawTiB = st?.rawTiB ?? t.ssdTiB + t.hddTiB;
+  const allocatedTiB = p.totalStorageTiB;
+  const usedTiB = p.consumedStorageTiB;
+  const today =
+    usedTiB != null && usedTiB > 0
+      ? `${fmtStorage(allocatedTiB)} allocated, ${fmtStorage(usedTiB)} used`
+      : `${fmtStorage(allocatedTiB)} allocated`;
+  const tool = SOURCE_LABEL[p.source] ?? "inventory";
+  const todayBasis =
+    `Today is virtual disk capacity allocated to VMs in the ${tool} export` +
+    (usedTiB != null && usedTiB > 0 ? ` (used is guest-reported where available, otherwise datastore space consumed)` : "") +
+    `, not datastore or array capacity.`;
+  if (st?.usableTiB != null) {
+    rows.push({
+      metric: "Usable storage",
+      current: today,
+      proposed: fmtStorage(st.usableTiB),
+      // Sizer's own utilization answers "does it fit, with what headroom"
+      // without a ratio that reads as "you are buying N times your storage".
+      delta:
+        st.utilizationPct != null
+          ? `${Math.round(st.utilizationPct)}% full as sized, DR copies and snapshots included`
+          : allocatedTiB > 0
+            ? `${(st.usableTiB / allocatedTiB).toFixed(1)}x today's allocated`
+            : null,
+      note:
+        `${todayBasis} Proposed usable is logical capacity at RF${st.rf} after CVM overhead, before compression or ` +
+        `deduplication, per Nutanix Sizer, from ${fmtStorage(rawTiB)} of raw drive capacity` +
+        (st.drReplicaTiB || st.snapshotTiB ? "; it also holds the DR replicas and snapshots the scenario was sized for." : "."),
+    });
+  } else {
+    // No statsData in the export: only raw is known. Label it raw and do not
+    // difference it, since raw counts every RF copy and today does not.
+    rows.push({
+      metric: "Storage",
+      current: today,
+      proposed: `${fmtStorage(rawTiB)} raw`,
+      delta: null,
+      note: `${todayBasis} Proposed is raw drive capacity, before data replication and CVM overhead, so the two are not differenced. Usable capacity is shown when the Sizer export includes its storage statistics.`,
+    });
+  }
 
   rows.push({
     metric: "Clusters",
@@ -234,17 +266,28 @@ export function migrationComparison(env: CurrentEnvironment, scenario: ProposalS
   });
 
   // VM count only appears when the Sizer export carried one; otherwise both
-  // sides are not comparable and the row is dropped.
+  // sides are not comparable and the row is dropped. Sizer's total can include
+  // the DR replica copies it places on a target cluster, which would read as
+  // twice the estate, so the primary count is shown when the workloads give it.
   if (t.vmCount != null) {
+    const wv = scenario.workloadVms ?? null;
+    const primary = wv ? wv.primary : t.vmCount;
+    const replicas = wv?.replica ?? 0;
+    const sized =
+      primary < p.totalVms
+        ? "The proposed VM count is the workload the Sizer scenario was sized for, which covers part of the estate."
+        : primary > p.totalVms
+          ? "The proposed VM count is the workload the Sizer scenario was sized for, which is larger than the estate in this export."
+          : "The proposed VM count is the workload the Sizer scenario was sized for.";
     rows.push({
       metric: "Virtual machines",
       current: fmtInt(p.totalVms),
-      proposed: fmtInt(t.vmCount),
+      proposed: fmtInt(primary),
       // Deliberately no delta: the Sizer figure is the workload the scenario
       // was sized for, not a proposal to run fewer machines. Differencing them
       // would read as "we are removing VMs", which is not what is on offer.
       delta: null,
-      note: "The proposed VM count is the workload the Sizer scenario was sized for, which may cover part of the estate.",
+      note: replicas > 0 ? `${sized} Sizer also sized ${fmtInt(replicas)} DR replica ${replicas === 1 ? "copy" : "copies"} on the target cluster, not counted here.` : sized,
     });
   }
 

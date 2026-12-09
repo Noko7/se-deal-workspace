@@ -29,6 +29,10 @@ import {
   licensingOf,
   licensingDiffers,
   optionTitle,
+  storageOf,
+  baseLabelOf,
+  primaryBaseLine,
+  lineScopeLabel,
 } from "./proposal-doc";
 import {
   environmentClusters,
@@ -73,7 +77,7 @@ export type ProposalBrandImages = {
 //   * Purple is the single accent. Coral appears only to flag a genuine
 //     exception (a resource sized past 100%).
 
-const { fmtInt, tib } = proposalHelpers;
+const { fmtInt, tb } = proposalHelpers;
 
 const PAGE_W = 13.333;
 const PAGE_H = 7.5;
@@ -494,12 +498,11 @@ export async function exportProposalToPptx(
     if (multiOption) {
       shown.forEach((o, i) => {
         const lic = licensingOf(doc, o);
-        const base = lic.lines.find((l) => isBasePlatform(l.product));
         const y = BODY_TOP + 0.3 + i * ENTRY_PITCH;
         slide.addText(
           [
             { text: `${optionTitle(o)}  `, options: { bold: true, color: NUTANIX.purple } },
-            { text: base ? `${LICENSE_CATALOG[base.product].label} ${base.tier}` : basePlatformLabel(doc), options: { bold: true, color: NUTANIX.ink } },
+            { text: baseLabelOf(lic.lines, o.scenario) ?? basePlatformLabel(doc), options: { bold: true, color: NUTANIX.ink } },
           ],
           { x: asideX + 0.24, y, w: asideW - 0.24, h: 0.3, fontFace: NUTANIX_FONT.heading, fontSize: 13, valign: "middle", fit: "shrink" },
         );
@@ -542,7 +545,7 @@ export async function exportProposalToPptx(
 
     if (multiOption) {
       // Header 0.34 + up to 3 rows at 0.34: ends by 5.98, inside BODY_BOTTOM.
-      const header = tableHeader(["Option", "Hardware", "Nodes", "CPU cores", "Memory", "Usable storage", "Clusters"], ["left", "left", "right", "right", "right", "right", "right"]);
+      const header = tableHeader(["Option", "Hardware", "Nodes", "CPU cores", "Memory", "Usable", "Raw", "Clusters"], ["left", "left", "right", "right", "right", "right", "right", "right"]);
       const rows = shown.map((o, ri) => {
         const t = o.scenario.totals;
         const cell = (text: string, opt: Record<string, unknown> = {}) => ({
@@ -555,7 +558,8 @@ export async function exportProposalToPptx(
           cell(fmtInt(t.nodes)),
           cell(fmtInt(t.cores)),
           cell(`${fmtInt(t.ramGiB)} GB`),
-          cell(tib(t.ssdTiB + t.hddTiB)),
+          cell(storageOf(o.scenario).usableTiB != null ? tb(storageOf(o.scenario).usableTiB as number) : "n/a"),
+          cell(tb(storageOf(o.scenario).rawTiB)),
           cell(fmtInt(t.clusters)),
         ];
       });
@@ -563,7 +567,7 @@ export async function exportProposalToPptx(
         x: MARGIN,
         y: 4.62,
         w: CONTENT_W,
-        colW: [2.3, 3.87, 0.9, 1.1, 1.3, 1.5, 1.0],
+        colW: [2.3, 3.07, 0.8, 1.0, 1.2, 1.2, 1.4, 1.0],
         border: { type: "solid", color: "FFFFFF", pt: 0 },
         rowH: 0.34,
         autoPage: false,
@@ -574,7 +578,7 @@ export async function exportProposalToPptx(
         { v: fmtInt(t.nodes), l: "Total nodes" },
         { v: fmtInt(t.cores), l: "CPU cores" },
         { v: `${fmtInt(t.ramGiB)} GB`, l: "Memory" },
-        { v: tib(t.ssdTiB + t.hddTiB), l: "Usable storage" },
+        ...storageMetrics(recommended),
         { v: fmtInt(t.clusters), l: "Clusters" },
       ]);
       slide.addText(`Figures describe the proposed ${recommended.name} build.`, {
@@ -729,7 +733,7 @@ export async function exportProposalToPptx(
       slide.addText(kicker, { x: x + 0.18, y: y + 0.1, w: boxW - 0.36, h: 0.24, fontFace: NUTANIX_FONT.body, fontSize: 8, bold: true, color: NUTANIX.purple, charSpacing: 1.2, valign: "middle" });
       slide.addText(name, { x: x + 0.18, y: y + 0.36, w: boxW - 0.36, h: h - 0.46, fontFace: NUTANIX_FONT.heading, fontSize: 14, bold: true, color: NUTANIX.ink, valign: "top", fit: "shrink" });
     };
-    const flowLabel = (f: DrFlow) => `${fmtInt(f.vms)} VMs · ${fmtInt(f.vCpus)} vCPU · ${fmtRam(f.ramGiB)} RAM · ${tib(f.storageTiB)}`;
+    const flowLabel = (f: DrFlow) => `${fmtInt(f.vms)} VMs · ${fmtInt(f.vCpus)} vCPU · ${fmtRam(f.ramGiB)} RAM · ${tb(f.storageTiB)}`;
 
     pairs.forEach((p, i) => {
       const rowY = BODY_TOP + i * pitch;
@@ -779,7 +783,7 @@ export async function exportProposalToPptx(
     const footY = BODY_BOTTOM - FOOT_H;
     const oh = dr.overhead;
     const facts = [
-      ...(oh ? [`Capacity Sizer reserved for DR replicas: ${fmtInt(oh.cores)} physical cores · ${fmtRam(oh.ramGiB)} RAM · ${tib(oh.storageTiB)} storage`] : []),
+      ...(oh ? [`Capacity Sizer reserved for DR replicas: ${fmtInt(oh.cores)} physical cores · ${fmtRam(oh.ramGiB)} RAM · ${tb(oh.storageTiB)} storage`] : []),
       ...(dr.localSnapshotWorkloads ? [`Local snapshots on ${fmtInt(dr.localSnapshotWorkloads)} workloads`] : []),
       ...(allPairs.length > MAX_PAIRS ? [`${allPairs.length - MAX_PAIRS} more site ${allPairs.length - MAX_PAIRS === 1 ? "pair" : "pairs"} in the sizing`] : []),
     ];
@@ -788,7 +792,7 @@ export async function exportProposalToPptx(
       slide.addText(facts.join("   ·   "), { x: MARGIN, y: footY + 0.06, w: CONTENT_W, h: 0.28, fontFace: NUTANIX_FONT.body, fontSize: 9.5, color: NUTANIX.ink, valign: "middle", fit: "shrink" });
     }
     if (replication) {
-      const optionBase = licensingOf(doc, option).lines.find((l) => isBasePlatform(l.product)) ?? null;
+      const optionBase = primaryBaseLine(licensingOf(doc, option).lines, option.scenario);
       slide.addText(`Licensing: ${replicationRequirement(optionBase, replication)}. Quoted: ${basePlatformLabelOf(option)}.`, {
         x: MARGIN,
         y: footY + 0.34,
@@ -843,11 +847,19 @@ export async function exportProposalToPptx(
     slide.addText(facts.join("  ·  "), { x: 1.0, y: 4.9, w: 10.5, h: 0.5, fontFace: NUTANIX_FONT.body, fontSize: 13, color: NUTANIX.lavender, valign: "top" });
   }
 
+  // Usable and raw side by side, each labeled, so neither is mistaken for the other.
+  function storageMetrics(option: HardwareOption): { v: string; l: string }[] {
+    const st = storageOf(option.scenario);
+    return [
+      ...(st.usableTiB != null ? [{ v: tb(st.usableTiB), l: `Usable storage (RF${st.rf})` }] : []),
+      { v: tb(st.rawTiB), l: "Raw storage" },
+    ];
+  }
+
   // "NCI Ultimate · 5-year term" for an option's own software scope.
   function basePlatformLabelOf(option: HardwareOption): string {
     const lic = licensingOf(doc, option);
-    const base = lic.lines.find((l) => isBasePlatform(l.product));
-    return `${base ? `${LICENSE_CATALOG[base.product].label} ${base.tier}` : basePlatformLabel(doc)} · ${lic.termYears}-year term`;
+    return `${baseLabelOf(lic.lines, option.scenario) ?? basePlatformLabel(doc)} · ${lic.termYears}-year term`;
   }
 
   function addNodeSpecSlides(option: HardwareOption) {
@@ -1081,7 +1093,10 @@ export async function exportProposalToPptx(
 
     // Footnotes reserve their own strip, so the rows can never grow into them.
     const notes = [...new Set(rows.map((r) => r.note).filter((n): n is string => Boolean(n)))];
-    const notesH = notes.length ? 0.3 * notes.length + 0.12 : 0;
+    // 8.5pt body text runs about 170 characters across the content width; each
+    // note gets the lines it needs so a long basis caveat never overflows.
+    const noteH = notes.map((n) => 0.15 * Math.max(1, Math.ceil(n.length / 170)) + 0.08);
+    const notesH = notes.length ? noteH.reduce((a, b) => a + b, 0) + 0.12 : 0;
     const ROWS_TOP = BODY_TOP + 0.66;
     const PITCH = Math.min(0.58, (BODY_BOTTOM - notesH - 0.1 - ROWS_TOP) / Math.max(1, rows.length));
 
@@ -1106,11 +1121,13 @@ export async function exportProposalToPptx(
     });
     hairline(slide, MARGIN, ROWS_TOP + rows.length * PITCH, CONTENT_W);
 
+    let noteY = BODY_BOTTOM - notesH + 0.12;
     notes.forEach((n, i) => {
       slide.addText(n, {
-        x: MARGIN, y: BODY_BOTTOM - notesH + i * 0.3, w: CONTENT_W, h: 0.28,
-        fontFace: NUTANIX_FONT.body, fontSize: 8.5, color: NUTANIX.slate, valign: "middle",
+        x: MARGIN, y: noteY, w: CONTENT_W, h: noteH[i],
+        fontFace: NUTANIX_FONT.body, fontSize: 8.5, color: NUTANIX.slate, valign: "top", margin: 0,
       });
+      noteY += noteH[i];
     });
   }
 
@@ -1255,7 +1272,7 @@ export async function exportProposalToPptx(
       { v: fmtInt(t.nodes), l: "Nodes" },
       { v: fmtInt(t.cores), l: "CPU cores" },
       { v: `${fmtInt(t.ramGiB)} GB`, l: "Memory" },
-      { v: tib(t.ssdTiB + t.hddTiB), l: "Usable storage" },
+      ...storageMetrics(option),
     ]);
 
     if (doc.options?.externalStorage) {
@@ -1682,8 +1699,18 @@ export async function exportProposalToPptx(
     const header = tableHeader(["Software", "Metering", "Tier / edition", "Quantity"], ["left", "left", "left", "right"]);
     const body = lic.lines.map((l, ri) => {
       const cat = LICENSE_CATALOG[l.product];
-      const cells: { text: string; opt: Record<string, unknown> }[] = [
-        { text: cat.label, opt: { bold: true, color: NUTANIX.ink } },
+      const scope = lineScopeLabel(l, option.scenario);
+      const cells: { text: string | { text: string; options: Record<string, unknown> }[]; opt: Record<string, unknown> }[] = [
+        {
+          // A line licensing only some clusters names them under the product.
+          text: scope
+            ? [
+                { text: cat.label, options: { bold: true, color: NUTANIX.ink, breakLine: true } },
+                { text: scope, options: { bold: false, color: NUTANIX.gray, fontSize: 9 } },
+              ]
+            : cat.label,
+          opt: { bold: true, color: NUTANIX.ink },
+        },
         { text: cat.category, opt: { color: NUTANIX.gray } },
         { text: l.tier, opt: { color: NUTANIX.ink } },
         { text: `${fmtInt(l.qty)} ${l.unit}`, opt: { align: "right", color: NUTANIX.ink } },
@@ -2261,9 +2288,10 @@ function licenseBomLines(doc: ProposalDoc, option: HardwareOption): BomLine[] {
   return ordered.map((l) => {
     const cat = LICENSE_CATALOG[l.product];
     const name = (PRODUCT_LICENSING as Partial<Record<LicenseProductKey, ProductLicensing>>)[l.product]?.name ?? cat.name ?? cat.label;
+    const scope = lineScopeLabel(l, option.scenario);
     return {
       code: licenseSkuCode(l.product, l.tier),
-      description: `${name} ${l.tier} subscription, ${lic.termYears}-year term (${l.unit})`,
+      description: `${name} ${l.tier} subscription, ${lic.termYears}-year term (${l.unit})${scope ? `, for ${scope}` : ""}`,
       qty: l.qty,
       pending: true,
     };

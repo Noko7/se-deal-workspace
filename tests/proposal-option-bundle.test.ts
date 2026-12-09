@@ -124,8 +124,8 @@ test("each option's section follows its own layout and states its differences", 
     { id: b.id, manifest: { differences: ["Fewer racks to power"], layout: { clusters: false, nodeSpecs: false } } },
   ]);
   const slides = await deckTexts(doc);
-  const startA = slides.findIndex((t) => t.includes("OPTION A  ·  RECOMMENDED"));
-  const startB = slides.findIndex((t) => t.some((s) => s === "OPTION B"));
+  const startA = slides.findIndex((t) => t.includes("RECOMMENDED") && t.includes("Option A"));
+  const startB = slides.findIndex((t) => t.includes("ALTERNATIVE") && t.includes("Option B"));
   const end = slides.findIndex((t) => t.includes("Software and licensing"));
   assert.ok(startA > 0 && startB > startA && end > startB, "option sections out of order");
   const sectionA = slides.slice(startA + 1, startB).map((t) => t.join(" "));

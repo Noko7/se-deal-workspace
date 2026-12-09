@@ -25,6 +25,10 @@ import {
   type HardwareOption,
   type ProposalDoc,
   dealTypeOf,
+  executiveSummaryOf,
+  licensingOf,
+  licensingDiffers,
+  optionTitle,
 } from "./proposal-doc";
 import {
   environmentClusters,
@@ -458,42 +462,72 @@ export async function exportProposalToPptx(
   }
 
   // --- 2. Executive summary --------------------------------------------------
+  // Narrative on a comfortable measure at the left; what is licensed on the
+  // right. With several options the right column lists each option's software
+  // and terms, and the figures below become a per-option table, so no number
+  // is left without the option it describes.
   {
     const slide = newSlide();
     addChrome(slide, "Overview", "Executive Summary", doc.meta.opportunityName ?? undefined);
 
-    // Asymmetric: narrative on a comfortable measure at the left, the design's
-    // defining choice pulled out on the right.
-    slide.addText(doc.executiveSummary, {
+    const summary = executiveSummaryOf(doc);
+    const summaryH = multiOption ? 2.5 : 2.2;
+    slide.addText(summary, {
       x: MARGIN,
       y: BODY_TOP,
       w: 7.7,
-      h: 2.2,
+      h: summaryH,
       fontFace: NUTANIX_FONT.body,
-      fontSize: 13.5,
+      fontSize: summary.length > 640 ? 11.5 : summary.length > 460 ? 12.5 : 13.5,
       color: NUTANIX.ink,
-      lineSpacingMultiple: 1.3,
+      lineSpacingMultiple: 1.25,
       valign: "top",
     });
 
     const asideX = MARGIN + 8.3;
     const asideW = CONTENT_W - 8.3;
-    slide.addShape(SHAPE.rect, { x: asideX, y: BODY_TOP, w: 0.035, h: 2.0, fill: { color: NUTANIX.purple }, line: { type: "none" } });
+    const ENTRY_PITCH = 0.72; // title line 0.3 + terms line 0.3 + gap
+    const shown = options.slice(0, 3);
+    const asideH = multiOption ? 0.3 + shown.length * ENTRY_PITCH : 2.0;
+    slide.addShape(SHAPE.rect, { x: asideX, y: BODY_TOP, w: 0.035, h: asideH, fill: { color: NUTANIX.purple }, line: { type: "none" } });
     eyebrow(slide, "Licensed as", asideX + 0.24, BODY_TOP, asideW - 0.24);
-    slide.addText(basePlatformLabel(doc), {
-      x: asideX + 0.24,
-      y: BODY_TOP + 0.3,
-      w: asideW - 0.24,
-      h: 0.46,
-      fontFace: NUTANIX_FONT.heading,
-      fontSize: 20,
-      bold: true,
-      color: NUTANIX.ink,
-      valign: "middle",
-    });
-    slide.addText(
-      `${doc.licensing.termYears}-year subscription term  ·  ${doc.meta.supportTerm}`,
-      {
+    if (multiOption) {
+      shown.forEach((o, i) => {
+        const lic = licensingOf(doc, o);
+        const base = lic.lines.find((l) => isBasePlatform(l.product));
+        const y = BODY_TOP + 0.3 + i * ENTRY_PITCH;
+        slide.addText(
+          [
+            { text: `${optionTitle(o)}  `, options: { bold: true, color: NUTANIX.purple } },
+            { text: base ? `${LICENSE_CATALOG[base.product].label} ${base.tier}` : basePlatformLabel(doc), options: { bold: true, color: NUTANIX.ink } },
+          ],
+          { x: asideX + 0.24, y, w: asideW - 0.24, h: 0.3, fontFace: NUTANIX_FONT.heading, fontSize: 13, valign: "middle", fit: "shrink" },
+        );
+        slide.addText(`${lic.termYears}-year subscription  ·  ${lic.supportTerm}`, {
+          x: asideX + 0.24,
+          y: y + 0.3,
+          w: asideW - 0.24,
+          h: 0.3,
+          fontFace: NUTANIX_FONT.body,
+          fontSize: 10,
+          color: NUTANIX.gray,
+          valign: "middle",
+          fit: "shrink",
+        });
+      });
+    } else {
+      slide.addText(basePlatformLabel(doc), {
+        x: asideX + 0.24,
+        y: BODY_TOP + 0.3,
+        w: asideW - 0.24,
+        h: 0.46,
+        fontFace: NUTANIX_FONT.heading,
+        fontSize: 20,
+        bold: true,
+        color: NUTANIX.ink,
+        valign: "middle",
+      });
+      slide.addText(`${doc.licensing.termYears}-year subscription term  ·  ${doc.meta.supportTerm}`, {
         x: asideX + 0.24,
         y: BODY_TOP + 0.8,
         w: asideW - 0.24,
@@ -503,36 +537,47 @@ export async function exportProposalToPptx(
         color: NUTANIX.gray,
         lineSpacingMultiple: 1.2,
         valign: "top",
-      },
-    );
-    if (multiOption) {
-      slide.addText(`${options.length} hardware options proposed; ${recommended.label} recommended.`, {
-        x: asideX + 0.24,
-        y: BODY_TOP + 1.36,
-        w: asideW - 0.24,
-        h: 0.6,
-        fontFace: NUTANIX_FONT.body,
-        fontSize: 10.5,
-        italic: true,
-        color: NUTANIX.slate,
-        lineSpacingMultiple: 1.2,
-        valign: "top",
       });
     }
 
-    const t = recommended.scenario.totals;
-    addMetricBand(slide, 4.66, [
-      { v: fmtInt(t.nodes), l: "Total nodes" },
-      { v: fmtInt(t.cores), l: "CPU cores" },
-      { v: `${fmtInt(t.ramGiB)} GB`, l: "Memory" },
-      { v: tib(t.ssdTiB + t.hddTiB), l: "Usable storage" },
-      { v: fmtInt(t.clusters), l: "Clusters" },
-    ]);
-    slide.addText(
-      multiOption
-        ? `Figures describe ${recommended.label}, ${recommended.name}.`
-        : `Figures describe the proposed ${recommended.name} build.`,
-      {
+    if (multiOption) {
+      // Header 0.34 + up to 3 rows at 0.34: ends by 5.98, inside BODY_BOTTOM.
+      const header = tableHeader(["Option", "Hardware", "Nodes", "CPU cores", "Memory", "Usable storage", "Clusters"], ["left", "left", "right", "right", "right", "right", "right"]);
+      const rows = shown.map((o, ri) => {
+        const t = o.scenario.totals;
+        const cell = (text: string, opt: Record<string, unknown> = {}) => ({
+          text,
+          options: { fill: { color: ri % 2 ? TINT : "FFFFFF" }, fontFace: NUTANIX_FONT.body, fontSize: 10.5, color: NUTANIX.ink, valign: "middle", align: "right", ...opt },
+        });
+        return [
+          cell(`${optionTitle(o)}${o.recommended ? "  (recommended)" : ""}`, { align: "left", bold: true, color: o.recommended ? NUTANIX.purple : NUTANIX.ink }),
+          cell(o.name, { align: "left" }),
+          cell(fmtInt(t.nodes)),
+          cell(fmtInt(t.cores)),
+          cell(`${fmtInt(t.ramGiB)} GB`),
+          cell(tib(t.ssdTiB + t.hddTiB)),
+          cell(fmtInt(t.clusters)),
+        ];
+      });
+      slide.addTable([header, ...rows], {
+        x: MARGIN,
+        y: 4.62,
+        w: CONTENT_W,
+        colW: [2.3, 3.87, 0.9, 1.1, 1.3, 1.5, 1.0],
+        border: { type: "solid", color: "FFFFFF", pt: 0 },
+        rowH: 0.34,
+        autoPage: false,
+      });
+    } else {
+      const t = recommended.scenario.totals;
+      addMetricBand(slide, 4.66, [
+        { v: fmtInt(t.nodes), l: "Total nodes" },
+        { v: fmtInt(t.cores), l: "CPU cores" },
+        { v: `${fmtInt(t.ramGiB)} GB`, l: "Memory" },
+        { v: tib(t.ssdTiB + t.hddTiB), l: "Usable storage" },
+        { v: fmtInt(t.clusters), l: "Clusters" },
+      ]);
+      slide.addText(`Figures describe the proposed ${recommended.name} build.`, {
         x: MARGIN,
         y: 5.94,
         w: CONTENT_W,
@@ -541,8 +586,8 @@ export async function exportProposalToPptx(
         fontSize: 9.5,
         color: NUTANIX.slate,
         valign: "middle",
-      },
-    );
+      });
+    }
   }
 
   // --- 3. Where the customer is today ----------------------------------------
@@ -596,9 +641,9 @@ export async function exportProposalToPptx(
     const slide = newSlide();
     addChrome(
       slide,
-      multiOption ? `${option.label}${option.recommended ? " · Recommended" : ""}` : "Solution",
+      multiOption ? `${optionTitle(option)}${option.recommended ? " · Recommended" : ""}` : "Solution",
       option.recommended ? "Why this option" : "What's different",
-      option.recommended || !multiOption ? option.name : `${option.name}  ·  compared with ${recommended.label}`,
+      option.recommended || !multiOption ? option.name : `${option.name}  ·  compared with ${optionTitle(recommended)}`,
     );
     let top = BODY_TOP;
     if (summary) {
@@ -665,7 +710,7 @@ export async function exportProposalToPptx(
     const slide = newSlide();
     addChrome(
       slide,
-      multiOption ? `${option.label} · Resilience` : "Resilience",
+      multiOption ? `${optionTitle(option)} · Resilience` : "Resilience",
       "Disaster Recovery and Replication",
       `${type ? `${type.label} · ${type.rpo}` : `${dr.flows.length} replication ${dr.flows.length === 1 ? "flow" : "flows"}`} · ${fmtInt(protectedVms)} VMs protected`,
     );
@@ -743,7 +788,8 @@ export async function exportProposalToPptx(
       slide.addText(facts.join("   ·   "), { x: MARGIN, y: footY + 0.06, w: CONTENT_W, h: 0.28, fontFace: NUTANIX_FONT.body, fontSize: 9.5, color: NUTANIX.ink, valign: "middle", fit: "shrink" });
     }
     if (replication) {
-      slide.addText(`Licensing: ${replicationRequirement(basePlatformLine(doc), replication)}. Quoted: ${basePlatformLabel(doc)}.`, {
+      const optionBase = licensingOf(doc, option).lines.find((l) => isBasePlatform(l.product)) ?? null;
+      slide.addText(`Licensing: ${replicationRequirement(optionBase, replication)}. Quoted: ${basePlatformLabelOf(option)}.`, {
         x: MARGIN,
         y: footY + 0.34,
         w: CONTENT_W,
@@ -772,6 +818,9 @@ export async function exportProposalToPptx(
     }
   }
 
+  // Option sections open on the option's own name, set large and bold so
+  // "Option A" and "Option B" are told apart at a glance; the hardware sits
+  // beneath it. Rows: kicker 0.3, title 1.2, hardware 0.6, rule, facts 0.5.
   function addOptionDivider(option: HardwareOption) {
     const t = option.scenario.totals;
     const facts = [
@@ -780,8 +829,25 @@ export async function exportProposalToPptx(
       `${fmtInt(t.nodes)} ${t.nodes === 1 ? "node" : "nodes"}`,
       `${fmtInt(t.cores)} cores`,
       `${fmtInt(t.ramGiB)} GB memory`,
+      basePlatformLabelOf(option),
     ];
-    addDivider(`${option.label}${option.recommended ? "  ·  Recommended" : ""}`, option.name, facts.join("  ·  "));
+    const slide = newSlide();
+    slide.background = { color: NUTANIX.deepPurple };
+    if (brand.sectionBg) slide.addImage({ data: brand.sectionBg.data, x: 0, y: 0, w: PAGE_W, h: PAGE_H });
+    else if (brand.coverBg) slide.addImage({ data: brand.coverBg.data, x: 0, y: 0, w: PAGE_W, h: PAGE_H });
+    const title = optionTitle(option);
+    slide.addText(option.recommended ? "RECOMMENDED" : "ALTERNATIVE", { x: 1.0, y: 2.36, w: 8, h: 0.3, fontFace: NUTANIX_FONT.body, fontSize: 11, color: NUTANIX.purpleBright, charSpacing: 3, valign: "middle" });
+    slide.addText(title, { x: 1.0, y: 2.7, w: 11.3, h: 1.2, fontFace: NUTANIX_FONT.heading, fontSize: title.length > 18 ? 44 : 60, bold: true, color: "FFFFFF", valign: "middle", fit: "shrink" });
+    slide.addText(option.name, { x: 1.0, y: 3.94, w: 11.3, h: 0.6, fontFace: NUTANIX_FONT.display, fontSize: option.name.length > 44 ? 18 : 24, color: NUTANIX.lavender, valign: "middle" });
+    slide.addShape(SHAPE.rect, { x: 1.0, y: 4.7, w: 1.5, h: 0.035, fill: { color: NUTANIX.purple }, line: { type: "none" } });
+    slide.addText(facts.join("  ·  "), { x: 1.0, y: 4.9, w: 10.5, h: 0.5, fontFace: NUTANIX_FONT.body, fontSize: 13, color: NUTANIX.lavender, valign: "top" });
+  }
+
+  // "NCI Ultimate · 5-year term" for an option's own software scope.
+  function basePlatformLabelOf(option: HardwareOption): string {
+    const lic = licensingOf(doc, option);
+    const base = lic.lines.find((l) => isBasePlatform(l.product));
+    return `${base ? `${LICENSE_CATALOG[base.product].label} ${base.tier}` : basePlatformLabel(doc)} · ${lic.termYears}-year term`;
   }
 
   function addNodeSpecSlides(option: HardwareOption) {
@@ -994,7 +1060,7 @@ export async function exportProposalToPptx(
       slide,
       "Current estate",
       "Today Versus the Proposal",
-      multiOption ? `Compared against ${recommended.label}, ${recommended.name}` : recommended.name,
+      multiOption ? `Compared against ${optionTitle(recommended)}, ${recommended.name}` : recommended.name,
     );
 
     const labelW = 2.9;
@@ -1055,7 +1121,7 @@ export async function exportProposalToPptx(
       slide,
       "Hardware",
       "Hardware Options",
-      `${options.length} builds for the same workload. ${recommended.label} is recommended`,
+      `${options.length} builds for the same workload. ${optionTitle(recommended)} is recommended`,
     );
 
     const metrics = optionComparison(doc);
@@ -1077,7 +1143,7 @@ export async function exportProposalToPptx(
         fill: { color: o.recommended ? NUTANIX.purple : NUTANIX.line },
         line: { type: "none" },
       });
-      slide.addText(o.label, {
+      slide.addText(optionTitle(o), {
         x: x + 0.14,
         y: BODY_TOP + 0.18,
         w: colW - 0.28,
@@ -1145,10 +1211,10 @@ export async function exportProposalToPptx(
     const slide = newSlide();
     const subtitle = doc.options?.externalStorage
       ? `${option.name}  ·  External storage: ${doc.options.externalStorageVendor}`
-      : `${option.name}  ·  ${doc.meta.supportTerm}`;
+      : `${option.name}  ·  ${licensingOf(doc, option).supportTerm}`;
     addChrome(
       slide,
-      multiOption ? `${option.label}${option.recommended ? " · Recommended" : ""}` : "Solution",
+      multiOption ? `${optionTitle(option)}${option.recommended ? " · Recommended" : ""}` : "Solution",
       "Nutanix Solution Summary",
       subtitle,
     );
@@ -1226,7 +1292,7 @@ export async function exportProposalToPptx(
     const slide = newSlide();
     // The kicker already carries the option identity, so the subtitle stays on
     // what is specific to this cluster.
-    const kicker = multiOption ? `${option.label} · Cluster` : "Cluster";
+    const kicker = multiOption ? `${optionTitle(option)} · Cluster` : "Cluster";
     const subtitleParts = [
       cluster.solutionType,
       `${cluster.nodes} ${cluster.nodes === 1 ? "node" : "nodes"}`,
@@ -1391,7 +1457,7 @@ export async function exportProposalToPptx(
     const slide = newSlide();
     const plat = platformSpecFor(m.sku);
     const genLabel = plat ? `${plat.family}  ·  ${plat.generation}  ·  ${plat.formFactor}` : "Configure-to-order platform specification";
-    addChrome(slide, multiOption ? `${option.label} · Node` : "Node", m.sku, genLabel);
+    addChrome(slide, multiOption ? `${optionTitle(option)} · Node` : "Node", m.sku, genLabel);
 
     const frontImg = nodeImages[m.sku];
     const rearImg = nodeRearImages[m.sku];
@@ -1494,14 +1560,14 @@ export async function exportProposalToPptx(
     const slide = newSlide();
     addChrome(
       slide,
-      multiOption ? `${option.label} · Components` : "Components",
+      multiOption ? `${optionTitle(option)} · Components` : "Components",
       "Bill of Materials",
       `${option.name}  ·  aggregated hardware and software line items`,
     );
     // The software scope is the source of truth for licenses whenever it has a
     // base platform; Sizer's own NCI line would otherwise duplicate it and
     // ignore an edition the SE changed.
-    const licenses = licenseBomLines(doc, option, recommended);
+    const licenses = licenseBomLines(doc, option);
     const hw = aggregateComponents(option.scenario, "hardware");
     const licenseCodes = new Set(licenses.map((l) => l.code));
     const sw = aggregateComponents(option.scenario, "software", { includeSizerLicense: !basePlatformLine(doc) }).filter(
@@ -1565,15 +1631,20 @@ export async function exportProposalToPptx(
     "What the design licenses, how each product is metered, and what every edition includes.",
   );
 
-  addSoftwareScope();
+  // One scope slide while every option licenses the same software; one per
+  // option once editions, quantities or terms differ between them.
+  if (multiOption && licensingDiffers(doc)) for (const o of options) addSoftwareScope(o);
+  else addSoftwareScope(recommended);
 
-  // A licensing page per product: the tier ladder, then the capability matrix.
+  // A licensing page per product any option quotes (the recommended option's
+  // tier is the one marked), then the capability matrix.
+  const quoted = [recommended, ...options].flatMap((o) => licensingOf(doc, o).lines);
   const pages = doc.options?.includeAllLicensingPages
     ? allLicensingPages().map((licensing) => ({
         licensing,
-        selectedTier: doc.licensing.lines.find((l) => l.product === licensing.product)?.tier ?? "",
+        selectedTier: quoted.find((l) => l.product === licensing.product)?.tier ?? "",
       }))
-    : licensingPagesFor(doc.licensing.lines.map((l) => ({ product: l.product, tier: l.tier })));
+    : licensingPagesFor(quoted.filter((l, i) => quoted.findIndex((x) => x.product === l.product) === i).map((l) => ({ product: l.product, tier: l.tier })));
 
   for (const { licensing, selectedTier } of pages) {
     addLicensingLadder(licensing, selectedTier);
@@ -1582,17 +1653,19 @@ export async function exportProposalToPptx(
 
   if (doc.options?.includeSoftwareSlides ?? true) addSupportPrograms();
 
-  function addSoftwareScope() {
+  function addSoftwareScope(option: HardwareOption) {
+    const lic = licensingOf(doc, option);
+    const perOption = multiOption && licensingDiffers(doc);
     const slide = newSlide();
     addChrome(
       slide,
-      "Software",
+      perOption ? `${optionTitle(option)} · Software` : "Software",
       "Included Software",
-      `${basePlatformLabel(doc)}  ·  ${doc.licensing.termYears}-year subscription term`,
+      `${basePlatformLabelOf(option)}  ·  ${lic.supportTerm}`,
     );
 
     // Product lockups run as a band across the top of the content area.
-    const prods = purchasedProducts(doc).filter((p) => brand.productIcons?.[p]);
+    const prods = purchasedProducts({ ...doc, licensing: { ...doc.licensing, lines: lic.lines } }).filter((p) => brand.productIcons?.[p]);
     let tableY = BODY_TOP;
     if (prods.length) {
       let ix = MARGIN;
@@ -1607,7 +1680,7 @@ export async function exportProposalToPptx(
     }
 
     const header = tableHeader(["Software", "Metering", "Tier / edition", "Quantity"], ["left", "left", "left", "right"]);
-    const body = doc.licensing.lines.map((l, ri) => {
+    const body = lic.lines.map((l, ri) => {
       const cat = LICENSE_CATALOG[l.product];
       const cells: { text: string; opt: Record<string, unknown> }[] = [
         { text: cat.label, opt: { bold: true, color: NUTANIX.ink } },
@@ -2181,18 +2254,17 @@ type BomLine = { code: string; description: string; qty: number; pending?: boole
 // as NCM). Per-core lines that still track the recommended build's core count
 // are re-quantified against this option's cores, so every option's BOM
 // licenses the hardware it actually proposes.
-function licenseBomLines(doc: ProposalDoc, option: HardwareOption, recommended: HardwareOption): BomLine[] {
-  const recCores = Math.round(recommended.scenario.totals.cores);
-  const optCores = Math.round(option.scenario.totals.cores);
-  const ordered = [...doc.licensing.lines].sort((a, b) => Number(isBasePlatform(b.product)) - Number(isBasePlatform(a.product)));
+// The option's own software scope, base platform first.
+function licenseBomLines(doc: ProposalDoc, option: HardwareOption): BomLine[] {
+  const lic = licensingOf(doc, option);
+  const ordered = [...lic.lines].sort((a, b) => Number(isBasePlatform(b.product)) - Number(isBasePlatform(a.product)));
   return ordered.map((l) => {
     const cat = LICENSE_CATALOG[l.product];
-    const qty = l.unit === "cores" && l.qty === recCores ? optCores : l.qty;
     const name = (PRODUCT_LICENSING as Partial<Record<LicenseProductKey, ProductLicensing>>)[l.product]?.name ?? cat.name ?? cat.label;
     return {
       code: licenseSkuCode(l.product, l.tier),
-      description: `${name} ${l.tier} subscription, ${doc.licensing.termYears}-year term (${l.unit})`,
-      qty,
+      description: `${name} ${l.tier} subscription, ${lic.termYears}-year term (${l.unit})`,
+      qty: l.qty,
       pending: true,
     };
   });

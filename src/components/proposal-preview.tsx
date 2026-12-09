@@ -23,7 +23,9 @@ import {
   storageSummary,
   type ConfigReview,
   type ProposalDoc,
+  composeExecutiveSummary,
   dealTypeOf,
+  executiveSummaryOf,
 } from "@/lib/proposal-doc";
 
 const { fmtInt, tib } = proposalHelpers;
@@ -233,10 +235,22 @@ export function ProposalTwoPager({
           <SectionTitle>Executive Summary</SectionTitle>
           {canEdit ? (
             <div className="text-[12px] leading-relaxed text-charcoal-700">
-              <EditableText multiline value={doc.executiveSummary} fontStyle={{ fontSize: 12, lineHeight: 1.6 }} onCommit={(v) => patch!((d) => ((d.executiveSummary = v), d))} />
+              <EditableText
+                multiline
+                value={executiveSummaryOf(doc)}
+                fontStyle={{ fontSize: 12, lineHeight: 1.6 }}
+                onCommit={(v) =>
+                  patch!((d) => {
+                    // Clearing the text, or leaving it as generated, keeps it generated.
+                    d.executiveSummaryEdited = Boolean(v.trim()) && v !== composeExecutiveSummary(d);
+                    d.executiveSummary = v;
+                    return d;
+                  })
+                }
+              />
             </div>
           ) : (
-            <p className="text-[12px] leading-relaxed text-charcoal-700">{doc.executiveSummary}</p>
+            <p className="text-[12px] leading-relaxed text-charcoal-700">{executiveSummaryOf(doc)}</p>
           )}
         </section>
 

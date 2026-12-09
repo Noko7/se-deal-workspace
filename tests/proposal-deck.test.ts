@@ -33,8 +33,11 @@ function buildTwoOptionDoc(): ProposalDoc {
   let doc = buildProposalDoc(buildSampleScenario("Imogen Hartwell"), "primary.json");
   doc = addHardwareOption(doc, buildSampleAlternateScenario("Imogen Hartwell"), "consolidated.json");
   // Exercise the add-on licensing pages too, not just the base platform.
-  doc.licensing.lines.push(newLicenseLine("NUS", { tier: "Pro", qty: 420 }));
-  doc.licensing.lines.push(newLicenseLine("CloudManager", { tier: "Pro", qty: 544 }));
+  // Each option carries its own scope; give both the same add-ons.
+  for (const lines of [doc.licensing.lines, doc.hardwareOptions[1].licensing!.lines]) {
+    lines.push(newLicenseLine("NUS", { tier: "Pro", qty: 420 }));
+    lines.push(newLicenseLine("CloudManager", { tier: "Pro", qty: 544 }));
+  }
   return doc;
 }
 
@@ -210,23 +213,26 @@ async function implementationSlideXml(doc: ProposalDoc): Promise<string> {
   throw new Error("no Implementation Plan slide");
 }
 
-test("the implementation plan is blank by default but leaves editable boxes", async () => {
+test("the implementation plan starts with the four standard workstreams and editable boxes", async () => {
   const doc = buildProposalDoc(buildSampleScenario("Imogen Hartwell"), "primary.json");
   assert.deepEqual(doc.implementation, {
-    phases: Array.from({ length: 4 }, () => ({ title: "", subtitle: "", items: [] })),
+    phases: ["Rack and Stack", "Migration", "Day 2 Services and Design", "Education and Enablement"].map((title) => ({ title, subtitle: "", items: [] })),
     note: "",
   });
 
   const xml = await implementationSlideXml(doc);
   const texts = [...xml.matchAll(/<a:t>([\s\S]*?)<\/a:t>/g)].map((m) => m[1]).filter((t) => t.trim());
-  // Only slide chrome and lane numbers: no assumed workstreams or footnote.
+  // Slide chrome, lane numbers and the four workstream titles; nothing else assumed.
   for (const t of texts) {
-    assert.ok(/^(DELIVERY|Implementation Plan|0[1-4]|\d+)$/.test(t) || t.startsWith("Nutanix Confidential"), `unexpected default text: "${t}"`);
+    assert.ok(
+      /^(DELIVERY|Implementation Plan|0[1-4]|\d+|Rack and Stack|Migration|Day 2 Services and Design|Education and Enablement)$/.test(t) || t.startsWith("Nutanix Confidential"),
+      `unexpected default text: "${t}"`,
+    );
   }
   // Per lane: number, title, subtitle, steps; plus the footnote box.
   const shapes = xml.split("<p:sp>").length - 1;
   const emptyBoxes = [...xml.matchAll(/<p:sp>[\s\S]*?<\/p:sp>/g)].filter((m) => m[0].includes("<p:txBody>") && !/<a:t>[^<]+<\/a:t>/.test(m[0])).length;
-  assert.ok(shapes > 0 && emptyBoxes >= 4 * 3 + 1, `expected editable empty boxes, found ${emptyBoxes}`);
+  assert.ok(shapes > 0 && emptyBoxes >= 4 * 2 + 1, `expected editable empty boxes, found ${emptyBoxes}`);
 });
 
 test("an SE-written implementation plan is what the slide shows", async () => {
@@ -252,8 +258,8 @@ test("each hardware option gets its own self-contained section", async () => {
 
   // Which section each slide belongs to, read from the dividers and kickers.
   const indexOf = (pred: (texts: string[]) => boolean) => slides.findIndex(pred);
-  const dividerA = indexOf((t) => t.includes("OPTION A  ·  RECOMMENDED") && t.includes(a.name));
-  const dividerB = indexOf((t) => t.includes("OPTION B") && t.includes(b.name));
+  const dividerA = indexOf((t) => t.includes("RECOMMENDED") && t.includes("Option A") && t.includes(a.name));
+  const dividerB = indexOf((t) => t.includes("ALTERNATIVE") && t.includes("Option B") && t.includes(b.name));
   const software = indexOf((t) => t.includes("Software and licensing"));
   assert.ok(dividerA > 0 && dividerB > dividerA && software > dividerB, "option dividers out of order");
 
@@ -274,7 +280,7 @@ test("each hardware option gets its own self-contained section", async () => {
   assert.equal(indexOf((t) => t.includes("The platform")), -1);
 });
 
-test("software-scope licenses, NCM included, land on every option's Bill of Materials", async () => {
+test("each option's Bill of Materials quotes that option's own software scope", async () => {
   const doc = buildTwoOptionDoc();
   const runs = await renderDeckRuns(doc);
   const [primary, alternate] = doc.hardwareOptions;
@@ -290,9 +296,10 @@ test("software-scope licenses, NCM included, land on every option's Bill of Mate
 
   // The base platform comes from the software scope, once per option, and
   // its per-core quantity follows each option's own hardware.
-  const base = doc.licensing.lines[0];
-  const baseCode = `SW-NCI-${base.tier.toUpperCase()}`;
-  assert.equal(runs.filter((t) => t === baseCode).length, 2, "base platform should appear once per BOM");
+  const codes = [doc.licensing.lines[0], alternate.licensing!.lines[0]].map((l) => `SW-NCI-${l.tier.toUpperCase()}`);
+  for (const code of new Set(codes)) {
+    assert.equal(runs.filter((t) => t === code).length, codes.filter((c) => c === code).length, `${code} should appear once per BOM quoting it`);
+  }
   assert.ok(runs.includes(fmt(recCores)), "recommended option should license its own cores");
   if (altCores !== recCores) assert.ok(runs.includes(fmt(altCores)), "alternate option should license its own cores");
 });

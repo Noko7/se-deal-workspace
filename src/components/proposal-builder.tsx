@@ -15,6 +15,7 @@ import {
   buildProposalDoc,
   basePlatformLine,
   configReviewOf,
+  defaultLicensing,
   dealTitle,
   dealTypeOf,
   drFlowKey,
@@ -29,6 +30,7 @@ import {
   optionComparison,
   optionDifferences,
   optionLayoutOf,
+  optionTitle,
   purchasedProducts,
   recommendedOption,
   removeHardwareOption,
@@ -658,8 +660,7 @@ export function ProposalBuilder({ defaultSe }: { defaultSe: string }) {
           </Section>
 
           <Section title="Software scope" icon={<Receipt className="h-4 w-4" />} defaultOpen>
-            <LicensingEditor doc={doc} patch={patch} />
-            <Field label="Support term" value={doc.meta.supportTerm} onChange={(v) => patch((d) => ((d.meta.supportTerm = v), d))} />
+            <SoftwareScopeEditor doc={doc} patch={patch} />
 
             <div className="space-y-2 border-t border-charcoal-100 pt-3">
               <p className="text-[11px] font-semibold text-charcoal-600">Licensing pages in the .pptx</p>
@@ -750,7 +751,7 @@ export function ProposalBuilder({ defaultSe }: { defaultSe: string }) {
                         }`}
                       >
                         <span className="flex items-center gap-1">
-                          {o.label}
+                          {optionTitle(o)}
                           {o.recommended ? <Star className="h-3 w-3 fill-current text-iris-500" strokeWidth={1.75} /> : null}
                         </span>
                       </button>
@@ -793,7 +794,7 @@ export function ProposalBuilder({ defaultSe }: { defaultSe: string }) {
                 {doc.hardwareOptions.map((o) => (
                   <section key={o.id} className="space-y-3">
                     <div className="flex items-baseline gap-2 border-b border-charcoal-200 pb-1.5">
-                      <h3 className="text-sm font-bold tracking-tight text-charcoal-900">{o.label}</h3>
+                      <h3 className="text-sm font-bold tracking-tight text-charcoal-900">{optionTitle(o)}</h3>
                       <span className="truncate text-xs text-charcoal-500">{o.name}</span>
                       {o.recommended ? (
                         <span className="ml-auto flex items-center gap-1 text-[11px] font-semibold text-iris-700">
@@ -1086,11 +1087,21 @@ function OptionDetailsEditor({
         Details, differences &amp; slides
       </summary>
       <div className="mt-2 space-y-2">
+        <label className="block space-y-0.5">
+          <span className="text-[10px] text-charcoal-500">Option name in the deck</span>
+          <input
+            value={option.customLabel ?? ""}
+            onChange={(e) => edit((o) => (o.customLabel = e.target.value || undefined))}
+            placeholder={option.label}
+            maxLength={28}
+            className="w-full text-xs"
+          />
+        </label>
         <textarea
           value={option.summary ?? ""}
           onChange={(e) => edit((o) => (o.summary = e.target.value))}
           placeholder="Why propose this build (optional)"
-          aria-label={`${option.label} summary`}
+          aria-label={`${optionTitle(option)} summary`}
           rows={2}
           className="w-full resize-y text-xs"
         />
@@ -1098,7 +1109,7 @@ function OptionDetailsEditor({
           value={(option.differences ?? []).join("\n")}
           onChange={(e) => edit((o) => (o.differences = e.target.value.split("\n")))}
           placeholder="Key differences, one per line (optional)"
-          aria-label={`${option.label} differences`}
+          aria-label={`${optionTitle(option)} differences`}
           rows={2}
           className="w-full resize-y text-xs"
         />
@@ -1189,7 +1200,7 @@ function HardwareOptionsEditor({
                   <button
                     onClick={() => patch((d) => removeHardwareOption(d, o.id))}
                     className={`rounded bg-transparent text-charcoal-400 hover:text-rose-600 ${TACTILE}`}
-                    aria-label={`Remove ${o.label}`}
+                    aria-label={`Remove ${optionTitle(o)}`}
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -1603,6 +1614,68 @@ function SoftwareOptionsLink() {
     <a href={SOFTWARE_OPTIONS_URL} target="_blank" rel="noreferrer" className="block text-[10px] font-medium text-iris-600 hover:underline">
       Source: Nutanix Cloud Platform software options
     </a>
+  );
+}
+
+// The recommended option's software lives on the doc; an alternate's on its
+// option. Alternates are edited through a doc-shaped view of their own scope,
+// so one editor (and its Edge / VDI checks) serves every option.
+function optionScopeView(d: ProposalDoc, optionId: string): ProposalDoc | null {
+  const o = d.hardwareOptions.find((x) => x.id === optionId);
+  if (!o || o.recommended) return null;
+  const lic = o.licensing ?? defaultLicensing(o.scenario);
+  return { ...d, scenario: o.scenario, licensing: { ...d.licensing, termYears: lic.termYears, lines: lic.lines }, meta: { ...d.meta, supportTerm: lic.supportTerm } };
+}
+
+function SoftwareScopeEditor({ doc, patch }: { doc: ProposalDoc; patch: (u: (d: ProposalDoc) => ProposalDoc) => void }) {
+  const [optionId, setOptionId] = useState<string | null>(null);
+  const multi = doc.hardwareOptions.length > 1;
+  const current = doc.hardwareOptions.find((o) => o.id === optionId) ?? recommendedOption(doc);
+  const view = current ? optionScopeView(doc, current.id) : null;
+  const scopedPatch = (u: (d: ProposalDoc) => ProposalDoc) =>
+    patch((d) => {
+      const v = current ? optionScopeView(d, current.id) : null;
+      if (!v || !current) return u(d);
+      const next = u(v);
+      const target = d.hardwareOptions.find((x) => x.id === current.id);
+      if (target) target.licensing = { termYears: next.licensing.termYears, lines: next.licensing.lines, supportTerm: next.meta.supportTerm };
+      return d;
+    });
+  const shown = view ?? doc;
+  const edit = view ? scopedPatch : patch;
+
+  return (
+    <div className="space-y-2">
+      {multi ? (
+        <div className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-charcoal-300 bg-white p-1 text-xs" role="tablist" aria-label="Software scope for">
+          {doc.hardwareOptions.map((o) => {
+            const active = current?.id === o.id;
+            return (
+              <button
+                key={o.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setOptionId(o.id)}
+                className={`rounded-lg px-2.5 py-1 font-semibold ${TACTILE} ${active ? "bg-iris-100 text-iris-700 ring-1 ring-iris-200" : "bg-transparent text-charcoal-600 hover:bg-charcoal-100"}`}
+              >
+                <span className="flex items-center gap-1">
+                  {optionTitle(o)}
+                  {o.recommended ? <Star className="h-3 w-3 fill-current text-iris-500" strokeWidth={1.75} /> : null}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+      <LicensingEditor doc={shown} patch={edit} />
+      <Field label="Support term" value={shown.meta.supportTerm} onChange={(v) => edit((d) => ((d.meta.supportTerm = v), d))} />
+      {multi ? (
+        <p className="text-[10px] leading-relaxed text-charcoal-400">
+          Each option starts from the editions, quantities and terms in its own Sizer export.
+        </p>
+      ) : null}
+    </div>
   );
 }
 

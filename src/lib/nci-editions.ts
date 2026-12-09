@@ -194,8 +194,8 @@ export const NCM_EDITION_MATRIX: EditionSection[] = [
 ];
 
 // Implementation plan: workstreams laid out as lanes on the "Implementation
-// Plan" slide. Delivery differs on every deal, so the plan starts blank and the
-// SE fills it in; nothing here assumes a scope.
+// Plan" slide. The four standard workstreams are pre-titled; what happens in
+// each differs on every deal, so the SE fills that in.
 export type ImplementationPhase = { title: string; subtitle: string; items: string[] };
 export type ImplementationPlan = { phases: ImplementationPhase[]; note: string };
 
@@ -205,8 +205,14 @@ export function blankImplementationPhase(): ImplementationPhase {
   return { title: "", subtitle: "", items: [] };
 }
 
+// Default workstream titles; subtitles and items stay blank for the SE.
+export const DEFAULT_WORKSTREAMS = ["Rack and Stack", "Migration", "Day 2 Services and Design", "Education and Enablement"];
+
 export function blankImplementationPlan(phases = 4): ImplementationPlan {
-  return { phases: Array.from({ length: phases }, blankImplementationPhase), note: "" };
+  return {
+    phases: Array.from({ length: phases }, (_, i) => ({ ...blankImplementationPhase(), title: DEFAULT_WORKSTREAMS[i] ?? "" })),
+    note: "",
+  };
 }
 
 // Support programs (Portfolio 2) — used for the support slide.

@@ -73,6 +73,7 @@ export type CurrentEnvironment = {
 export type HardwareOption = {
   id: string;
   label: string; // "Option A" — positional, reassigned on add/remove
+  customLabel?: string; // SE rename ("Consolidated"), shown instead of the positional label
   name: string; // editable display name, e.g. "Nutanix NX-8170-G10"
   vendor: HardwareVendor;
   sourceFile: string | null; // the uploaded filename, for provenance
@@ -82,7 +83,15 @@ export type HardwareOption = {
   summary?: string; // one-paragraph pitch for this build
   differences?: string[]; // SE-written differentiators, shown ahead of computed ones
   layout?: OptionLayout; // which slides this option's deck section includes
+  // Software scope for this build. Only alternates carry it: the recommended
+  // option's scope lives in doc.licensing / doc.meta.supportTerm.
+  licensing?: OptionLicensing;
 };
+
+export type OptionLicensing = { termYears: number; lines: LicenseLine[]; supportTerm: string };
+
+/** The name an option goes by everywhere: the SE's rename, else "Option A". */
+export const optionTitle = (o: Pick<HardwareOption, "label" | "customLabel">) => o.customLabel?.trim() || o.label;
 
 // The slides an option's deck section is built from, in deck order.
 export type OptionSectionKey = "differences" | "summary" | "clusters" | "dr" | "nodeSpecs" | "bom";
@@ -147,6 +156,9 @@ export type ProposalDoc = {
   environment: CurrentEnvironment | null;
   contacts: Contact[];
   executiveSummary: string;
+  // True once the SE rewrites the summary; until then it is regenerated from
+  // the doc (estate, options, licensing) wherever it is shown.
+  executiveSummaryEdited?: boolean;
   challengesIntro: string;
   challenges: ChallengeGroups;
   benefitsIntro: string;
@@ -725,6 +737,70 @@ export function proposalNarrative(
   };
 }
 
+// Today's estate in one or two sentences: hardware, footprint, and the software
+// the export proves (RVTools only reads vSphere; guest OS from the VM list).
+function estateSummary(environment: CurrentEnvironment | null | undefined): string | null {
+  const p = environment?.parsed;
+  if (!p || p.hosts <= 0) return null;
+  const models = new Map<string, number>();
+  for (const c of p.clusterDetails ?? []) {
+    for (const m of c.hardwareModels ?? []) {
+      const name = m.vendor && !m.model.toLowerCase().includes(m.vendor.toLowerCase()) ? `${m.vendor} ${m.model}` : m.model;
+      if (name && !/unknown/i.test(name)) models.set(name, (models.get(name) ?? 0) + m.hostCount);
+    }
+  }
+  const top = [...models].sort((a, b) => b[1] - a[1]).slice(0, 2).map(([n]) => n);
+  const clusters = p.clusters === 1 ? "1 cluster" : `${fmtInt(p.clusters)} clusters`;
+  const storage = p.consumedStorageTiB ?? p.aggStorageConsumedTiB;
+  const platform = environment?.source === "rvtools" ? " on VMware vSphere" : "";
+  const os = (p.guestOs ?? []).slice(0, 2).map((g) => g.name).filter(Boolean);
+  return (
+    `Today ${fmtInt(p.totalVms)} VMs run on ${fmtInt(p.hosts)} hosts${top.length ? ` (${top.join(", ")})` : ""} across ${clusters}${platform}: ` +
+    `${fmtInt(p.totalCpuCores)} cores, ${fmtInt(p.totalMemoryGiB)} GB memory${storage ? `, ${tib(storage)} of storage in use` : ""}.` +
+    (os.length ? ` Guest OS mix led by ${os.join(" and ")}.` : "")
+  );
+}
+
+/**
+ * The executive summary as generated from the doc: today's estate when an
+ * export is attached, then the proposal. With several options every option is
+ * named with its own hardware, size, software and term, so the reader never
+ * has to guess which build a figure belongs to.
+ */
+export function composeExecutiveSummary(doc: ProposalDoc): string {
+  const vendor = doc.options?.externalStorageVendor ?? "Pure Storage";
+  const type = dealTypeOf(doc);
+  const today = estateSummary(doc.environment);
+  const options = doc.hardwareOptions ?? [];
+  if (options.length < 2) {
+    return [today, proposalNarrative(doc.scenario, type, vendor, doc.environment).executiveSummary].filter(Boolean).join(" ");
+  }
+  const ordered = [...options].sort((a, b) => Number(b.recommended) - Number(a.recommended));
+  const line = (o: HardwareOption) => {
+    const t = o.scenario.totals;
+    const lic = licensingOf(doc, o);
+    const base = lic.lines.find((l) => isBasePlatform(l.product));
+    const sw = base ? `${LICENSE_CATALOG[base.product].label} ${base.tier}, ${lic.termYears}-year term` : `${lic.termYears}-year term`;
+    return (
+      `${optionTitle(o)}${o.recommended ? " (recommended)" : ""}, ${o.name}: ${fmtInt(t.nodes)} nodes, ${fmtInt(t.cores)} cores, ` +
+      `${fmtInt(t.ramGiB)} GB memory, ${tib(t.ssdTiB + t.hddTiB)} usable; ${sw}.`
+    );
+  };
+  const tail =
+    type === "externalStorage"
+      ? `Each keeps primary storage on the existing ${vendor} array over NVMe/TCP, so compute and storage scale independently.`
+      : type === "refresh"
+        ? "Subject to hardware compatibility, new nodes join the running cluster and older nodes are removed online."
+        : "Each runs Nutanix Cloud Infrastructure (NCI) with AHV: one system for compute and storage, with capacity added a node at a time.";
+  const intro = `${doc.meta.customer}: ${options.length} hardware options, each sized for the same workload.`;
+  return [today, intro, ...ordered.map(line), tail].filter(Boolean).join(" ");
+}
+
+/** The summary to show: the SE's text once edited, else the generated one. */
+export function executiveSummaryOf(doc: ProposalDoc): string {
+  return doc.executiveSummaryEdited && doc.executiveSummary.trim() ? doc.executiveSummary : composeExecutiveSummary(doc);
+}
+
 /** Re-apply mode-specific copy to a doc (used when the deal-type toggle flips). */
 export function applyDealMode(
   doc: ProposalDoc,
@@ -741,11 +817,12 @@ export function applyDealType(
   storageVendor: ExternalStorageVendor = doc.options?.externalStorageVendor ?? "Pure Storage",
 ): ProposalDoc {
   const n = proposalNarrative(doc.scenario, dealType, storageVendor, doc.environment);
-  return {
+  const next: ProposalDoc = {
     ...doc,
     meta: { ...doc.meta, title: n.title },
     options: { ...doc.options, dealType, externalStorage: dealType === "externalStorage", externalStorageVendor: storageVendor },
     executiveSummary: n.executiveSummary,
+    executiveSummaryEdited: false,
     challengesIntro: n.challengesIntro,
     challenges: n.challenges,
     benefitsIntro: n.benefitsIntro,
@@ -753,6 +830,8 @@ export function applyDealType(
     currentState: n.currentState,
     proposedState: n.proposedState,
   };
+  next.executiveSummary = composeExecutiveSummary(next);
+  return next;
 }
 
 /** Map a detected external-storage vendor string to a supported deal vendor. */
@@ -768,16 +847,25 @@ function detectExternalStorageVendor(scenario: ProposalScenario): ExternalStorag
   return null;
 }
 
-/** Build a ready-to-edit proposal with defaults derived from the scenario. */
-export function buildProposalDoc(scenario: ProposalScenario, sourceFile: string | null = null): ProposalDoc {
-  const t = scenario.totals;
+const DEFAULT_TERM_YEARS = 3;
 
-  // Auto-detect an external-storage build (e.g. Nutanix compute + Pure FlashArray)
-  // so the copy, vendor logo, and deal framing default correctly on import.
-  const externalStorageDetected = scenario.externalStorage != null;
-  const detectedVendor = detectExternalStorageVendor(scenario) ?? "Pure Storage";
-  const n = proposalNarrative(scenario, externalStorageDetected, detectedVendor);
+/**
+ * Subscription and support terms Sizer quoted: the software term from the NCI
+ * Term-Months line, the support term from the hardware Support-Term line (else
+ * the software term) and the level from the SKUs (-PR Production). Three years
+ * of Production support when the export carries neither.
+ */
+export function scenarioTerms(scenario: ProposalScenario): { termYears: number; supportTerm: string } {
+  const months = scenario.clusters.map((c) => c.license?.termMonths ?? 0).filter((m) => m > 0);
+  const termYears = months.length ? Math.max(1, Math.round(Math.max(...months) / 12)) : DEFAULT_TERM_YEARS;
+  const hw = scenario.clusters.map((c) => c.hardwareSupport).find((h) => h?.months || h?.level);
+  const supportYears = hw?.months ? Math.max(1, Math.round(hw.months / 12)) : termYears;
+  const level = hw?.level ?? scenario.clusters.map((c) => c.license?.support).find(Boolean) ?? "Production";
+  return { termYears, supportTerm: `${supportYears} ${supportYears === 1 ? "Year" : "Years"}, ${level} Support` };
+}
 
+/** Software scope as Sizer quoted it for one build: base platform, add-ons, terms. */
+export function defaultLicensing(scenario: ProposalScenario): OptionLicensing {
   // Designs license on NCI, external-storage builds included; a scenario Sizer
   // quoted on NCI-Edge stays on the per-VM Edge base. Clamp the detected edition
   // to the tiers the chosen base platform actually offers.
@@ -785,7 +873,37 @@ export function buildProposalDoc(scenario: ProposalScenario, sourceFile: string 
   const edgeQuoted = scenario.clusters.some((c) => c.license?.edge);
   const baseProduct: LicenseProductKey = edgeQuoted ? "EdgeInfrastructure" : "CloudInfrastructure";
   const baseTier = LICENSE_CATALOG[baseProduct].tiers.includes(detectedEdition) ? detectedEdition : "Pro";
-  const baseQty = edgeQuoted ? edgeVmCount(scenario) : Math.round(t.cores);
+  const baseQty = edgeQuoted ? edgeVmCount(scenario) : Math.round(scenario.totals.cores);
+  return {
+    ...scenarioTerms(scenario),
+    lines: [newLicenseLine(baseProduct, { tier: baseTier, qty: baseQty }), ...sizerAddOnLines(scenario)],
+  };
+}
+
+/** An option's software scope: the doc's for the recommended build, else its own. */
+export function licensingOf(doc: ProposalDoc, option: HardwareOption): OptionLicensing {
+  if (option.recommended || option.id === recommendedOption(doc)?.id) {
+    return { termYears: doc.licensing.termYears, lines: doc.licensing.lines, supportTerm: doc.meta.supportTerm };
+  }
+  return option.licensing ?? defaultLicensing(option.scenario);
+}
+
+/** Do the options quote different software (editions, quantities or terms)? */
+export function licensingDiffers(doc: ProposalDoc): boolean {
+  const key = (l: OptionLicensing) =>
+    JSON.stringify([l.termYears, l.supportTerm, l.lines.map((x) => [x.product, x.tier, x.qty, x.unit])]);
+  return new Set((doc.hardwareOptions ?? []).map((o) => key(licensingOf(doc, o)))).size > 1;
+}
+
+/** Build a ready-to-edit proposal with defaults derived from the scenario. */
+export function buildProposalDoc(scenario: ProposalScenario, sourceFile: string | null = null): ProposalDoc {
+  // Auto-detect an external-storage build (e.g. Nutanix compute + Pure FlashArray)
+  // so the copy, vendor logo, and deal framing default correctly on import.
+  const externalStorageDetected = scenario.externalStorage != null;
+  const detectedVendor = detectExternalStorageVendor(scenario) ?? "Pure Storage";
+  const n = proposalNarrative(scenario, externalStorageDetected, detectedVendor);
+
+  const licensing = defaultLicensing(scenario);
 
   const built: ProposalDoc = {
     meta: {
@@ -795,7 +913,7 @@ export function buildProposalDoc(scenario: ProposalScenario, sourceFile: string 
       dateLabel: todayLabel(),
       opportunityName: scenario.meta.opportunityName,
       installCountry: scenario.meta.installCountry,
-      supportTerm: "3 Years, Production Support",
+      supportTerm: licensing.supportTerm,
       edition: detectEdition(scenario),
       vendor: detectVendor(scenario),
     },
@@ -819,10 +937,7 @@ export function buildProposalDoc(scenario: ProposalScenario, sourceFile: string 
     proposedState: n.proposedState,
     timeline: DEFAULT_TIMELINE.map((m) => ({ ...m })),
     implementation: blankImplementationPlan(),
-    licensing: {
-      termYears: 3,
-      lines: [newLicenseLine(baseProduct, { tier: baseTier, qty: baseQty }), ...sizerAddOnLines(scenario)],
-    },
+    licensing: { termYears: licensing.termYears, lines: licensing.lines },
     hardwareOptions: [newHardwareOption(scenario, 0, sourceFile, true)],
     environment: null,
     scenario,
@@ -949,6 +1064,7 @@ export function newHardwareOption(
     sourceFile,
     recommended,
     scenario,
+    ...(recommended ? {} : { licensing: defaultLicensing(scenario) }),
   };
 }
 
@@ -969,53 +1085,54 @@ function normalizeOptions(options: HardwareOption[]): HardwareOption[] {
 }
 
 // Mirror the recommended option into the fields derived from a single scenario,
-// so the narrative, rollups and per-core licensing quantity all describe the
-// build the customer is actually being pointed at.
-function syncToRecommended(doc: ProposalDoc): ProposalDoc {
+// so the narrative, rollups and software scope all describe the build the
+// customer is actually being pointed at. Each build keeps its own software
+// scope: the outgoing recommendation's moves onto its option, the incoming
+// one's moves into doc.licensing.
+function syncToRecommended(doc: ProposalDoc, previousId: string | null): ProposalDoc {
   const rec = recommendedOption(doc);
   if (!rec) return doc;
-  const previousCores = Math.round(doc.scenario.totals.cores);
-  const previousVms = edgeVmCount(doc.scenario);
   const previousFlags = sizingFlags(doc.scenario).join("\n");
+  if (previousId !== rec.id) {
+    const outgoing = doc.hardwareOptions.find((o) => o.id === previousId);
+    if (outgoing) outgoing.licensing = { termYears: doc.licensing.termYears, lines: doc.licensing.lines, supportTerm: doc.meta.supportTerm };
+    const incoming = rec.licensing ?? defaultLicensing(rec.scenario);
+    doc.licensing = { ...doc.licensing, termYears: incoming.termYears, lines: incoming.lines };
+    doc.meta.supportTerm = incoming.supportTerm;
+    const base = incoming.lines.find((l) => l.product === "CloudInfrastructure");
+    if (base) doc.meta.edition = base.tier as EditionKey;
+    delete rec.licensing;
+  }
   doc.scenario = rec.scenario;
   if (doc.review && (doc.review.notes ?? []).join("\n") === previousFlags) doc.review.notes = sizingFlags(rec.scenario);
   doc.meta.vendor = rec.vendor;
-
-  // Re-quantify the base platform against the new build. Editions and add-on
-  // quantities are deliberate SE choices, so they are left alone; the base
-  // per-core count is a direct function of the hardware and would otherwise go
-  // stale the moment the recommendation changes. NCM is metered on the same
-  // managed cores, so it follows along while it still matches the old count.
-  // NCI-Edge and NCM-Edge are metered per VM and follow the VM count instead.
-  for (const line of doc.licensing.lines) {
-    if (!isBasePlatform(line.product) && line.product !== "CloudManager" && line.product !== "EdgeManager") continue;
-    if (line.unit === "cores" && line.qty === previousCores) line.qty = Math.round(rec.scenario.totals.cores);
-    if (line.unit === "VMs" && line.qty === previousVms) line.qty = edgeVmCount(rec.scenario);
-  }
   return doc;
 }
 
 /** Append a parsed scenario as a new option. The first upload stays recommended. */
 export function addHardwareOption(doc: ProposalDoc, scenario: ProposalScenario, sourceFile: string | null): ProposalDoc {
   const existing = doc.hardwareOptions ?? [];
+  const previousId = recommendedOption(doc)?.id ?? null;
   const next = [...existing, newHardwareOption(scenario, existing.length, sourceFile, existing.length === 0)];
   doc.hardwareOptions = normalizeOptions(next);
-  return syncToRecommended(doc);
+  return syncToRecommended(doc, previousId);
 }
 
 /** Remove an option. Removing the recommended one promotes the first remaining. */
 export function removeHardwareOption(doc: ProposalDoc, id: string): ProposalDoc {
   const remaining = (doc.hardwareOptions ?? []).filter((o) => o.id !== id);
   if (!remaining.length) return doc; // a proposal always describes some hardware
+  const previousId = recommendedOption(doc)?.id ?? null;
   if (!remaining.some((o) => o.recommended)) remaining[0] = { ...remaining[0], recommended: true };
   doc.hardwareOptions = normalizeOptions(remaining);
-  return syncToRecommended(doc);
+  return syncToRecommended(doc, previousId);
 }
 
 /** Point the proposal at a different option. */
 export function setRecommendedOption(doc: ProposalDoc, id: string): ProposalDoc {
+  const previousId = recommendedOption(doc)?.id ?? null;
   doc.hardwareOptions = (doc.hardwareOptions ?? []).map((o) => ({ ...o, recommended: o.id === id }));
-  return syncToRecommended(doc);
+  return syncToRecommended(doc, previousId);
 }
 
 /**
@@ -1051,7 +1168,7 @@ export function optionDifferences(doc: ProposalDoc, option: HardwareOption): str
   if (!base || base.id === option.id) return [];
   const a = option.scenario.totals;
   const b = base.scenario.totals;
-  const vs = base.label;
+  const vs = optionTitle(base);
   const out: string[] = [];
   if (option.vendor !== base.vendor) out.push(`${option.vendor} hardware instead of ${base.vendor} in ${vs}.`);
   const count = (label: string, x: number, y: number, unit = "") => {

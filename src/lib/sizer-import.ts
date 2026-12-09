@@ -80,11 +80,24 @@ export type ProposalCluster = {
   models: NodeModel[];
   // NCI-Edge (SW-NCI-E-*) is metered per VM, so its quantity lands in `vms`
   // and `cores` stays null.
-  license: { edition: string; cores: number | null; termMonths: number | null; edge?: boolean; vms?: number | null } | null;
+  // `support` is the software support level encoded in the SKU suffix
+  // (SW-NCI-ULT-PR -> Production).
+  license: {
+    edition: string;
+    cores: number | null;
+    termMonths: number | null;
+    edge?: boolean;
+    vms?: number | null;
+    support?: SupportLevel | null;
+  } | null;
+  // Hardware support Sizer quoted on the blocks (S-HW-PRD + Support-Term).
+  hardwareSupport?: { level: SupportLevel | null; months: number | null } | null;
   // Add-on subscriptions Sizer quoted alongside NCI (e.g. SW-NCM-PRO-PR).
   addOnLicenses?: SizerAddOnLicense[];
   externalStorage: ExternalStorageInfo | null;
 };
+
+export type SupportLevel = "Production" | "Mission Critical";
 
 // "NCM-E" is NCM-Edge (SW-NCM-E-*), metered per VM rather than per core.
 export type SizerAddOnLicense = { product: "NCM" | "NCM-E" | "NUS" | "NDB" | "NKP"; edition: string; qty: number | null };
@@ -395,8 +408,31 @@ function parseLicense(cblInfo: unknown[]): ProposalCluster["license"] {
     const term = comps.find((c) => /Term-Months/i.test(c.code) || /Term in months/i.test(c.description));
     const edition = editionFromSku(sw.code) ?? "NCI";
     const termMonths = term?.totalQty ?? null;
-    if (EDGE_SKU.test(sw.code)) return { edition, cores: null, termMonths, edge: true, vms: sw.totalQty };
-    return { edition, cores: sw.totalQty, termMonths };
+    const support = supportFromText(`${sw.code} ${sw.description}`);
+    if (EDGE_SKU.test(sw.code)) return { edition, cores: null, termMonths, edge: true, vms: sw.totalQty, support };
+    return { edition, cores: sw.totalQty, termMonths, support };
+  }
+  return null;
+}
+
+// Support level from a SKU or its description: -PR / "Production",
+// -MC / "Mission Critical".
+function supportFromText(text: string): SupportLevel | null {
+  if (/mission\s*critical|-MC[A-Z]*\b/i.test(text)) return "Mission Critical";
+  if (/production|-PRD?\b/i.test(text)) return "Production";
+  return null;
+}
+
+// Hardware support is a level line (S-HW-PRD) plus a Support-Term line whose
+// per-node quantity is the term in months.
+function parseHardwareSupport(blockInfo: unknown[]): ProposalCluster["hardwareSupport"] {
+  for (const b of blockInfo) {
+    if (!isObj(b)) continue;
+    const comps = parseComponents(asArr(b.components)).filter((c) => /support/i.test(c.featureName ?? "") || /^S-HW-|Support-Term/i.test(c.code));
+    const term = comps.find((c) => /Support-Term/i.test(c.code));
+    const level = comps.find((c) => /^S-HW-/i.test(c.code));
+    if (!term && !level) continue;
+    return { level: level ? supportFromText(`${level.code} ${level.description}`) : null, months: term?.qtyPerNode ?? null };
   }
   return null;
 }
@@ -499,6 +535,7 @@ function parseCluster(raw: unknown): ProposalCluster | null {
     },
     models,
     license,
+    hardwareSupport: parseHardwareSupport(blockInfo),
     addOnLicenses: parseAddOnLicenses(asArr(ml.cblBudgetaryQuoteInfo)),
   };
 }

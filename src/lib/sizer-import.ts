@@ -139,6 +139,32 @@ export type ProposalScenario = {
   // Replication Sizer modelled. Optional so scenarios built before it existed
   // still load; null when the export models no DR.
   dr?: SizerDr | null;
+  // Scenario-wide storage as Sizer reports it in statsData. Null when the
+  // export has no stats (then only the per-cluster raw figures exist).
+  storage?: SizerStorage | null;
+  // VMs in the sized workloads, split into the primary copies and the DR
+  // replicas Sizer adds to a target cluster. Null when any workload does not
+  // state its VM count, so a partial sum is never passed off as the whole.
+  workloadVms?: { primary: number; replica: number } | null;
+};
+
+// Sizer's capacitySummary storage (and so cluster.capacity / totals) is RAW
+// drive capacity. Usable is the extent store at the container replication
+// factor: logical capacity after RF copies and CVM overhead, before
+// compression or dedup. "N-1" is the same with one node's capacity held back.
+export type SizerStorage = {
+  rawTiB: number;
+  usableTiB: number | null;
+  usableN1TiB: number | null;
+  rf: number;
+  // What Sizer reserved inside that capacity, logical TiB.
+  workloadTiB: number | null;
+  drReplicaTiB: number | null;
+  snapshotTiB: number | null;
+  // Sizer's storage utilization for the build as sized (workload, RF copies,
+  // DR replicas, snapshots and its safety buffer), percent. The higher tier
+  // when both are populated.
+  utilizationPct?: number | null;
 };
 
 // One replication direction between two clusters, rolled up from the DR replica
@@ -579,6 +605,55 @@ function parseDr(sizing: Record<string, unknown>): SizerDr | null {
   };
 }
 
+function parseStorage(sizing: Record<string, unknown>): SizerStorage | null {
+  const stats = isObj(sizing.statsData) ? sizing.statsData : null;
+  if (!stats) return null;
+  const tibOf = (k: string) => {
+    const v = stats[k];
+    if (!isObj(v)) return null;
+    const ssd = isObj(v.ssd) ? numOf(v.ssd.value) : null;
+    const hdd = isObj(v.hdd) ? numOf(v.hdd.value) : null;
+    return ssd == null && hdd == null ? null : Math.abs((ssd ?? 0) + (hdd ?? 0));
+  };
+  const raw = tibOf("physicalRawCapacity") ?? tibOf("rawCapacity");
+  if (raw == null) return null;
+  const wr = isObj(sizing.workloadsRawData) ? sizing.workloadsRawData : {};
+  const rfs = asArr(wr.workloads).filter(isObj).map((w) => numOf(w.containerRF)).filter((n): n is number => n === 2 || n === 3);
+  const rf = rfs.filter((n) => n === 3).length > rfs.length / 2 ? 3 : 2;
+  return {
+    rawTiB: raw,
+    usableTiB: tibOf(`extentStoreRF${rf}`),
+    usableN1TiB: tibOf(`extentStoreRF${rf}WithNPlus1`),
+    rf,
+    workloadTiB: tibOf("workloadTotal"),
+    drReplicaTiB: tibOf("disasterRecoveryOverhead"),
+    snapshotTiB: tibOf("localSnapshot"),
+    utilizationPct: (() => {
+      const u = stats.utilizationPercentage;
+      if (!isObj(u)) return null;
+      const vals = [isObj(u.ssd) ? numOf(u.ssd.value) : null, isObj(u.hdd) ? numOf(u.hdd.value) : null].filter((n): n is number => n != null && n > 0);
+      return vals.length ? Math.max(...vals) : null;
+    })(),
+  };
+}
+
+// Counted from the workload list rather than inferred from total.vmCount, which
+// can include the DR replica copies and so read as twice the estate.
+function parseWorkloadVms(sizing: Record<string, unknown>): { primary: number; replica: number } | null {
+  const wr = isObj(sizing.workloadsRawData) ? sizing.workloadsRawData : {};
+  const workloads = asArr(wr.workloads).filter(isObj);
+  if (!workloads.length) return null;
+  let primary = 0;
+  let replica = 0;
+  for (const w of workloads) {
+    const n = numOf(w.numberOfVMs) ?? numOf(w.vmCount);
+    if (n == null) return null;
+    if (w.isDependentWorkload === true) replica += n;
+    else primary += n;
+  }
+  return { primary, replica };
+}
+
 /** Parse a raw Nutanix Sizer JSON export into a curated ProposalScenario. */
 export function parseSizerScenario(raw: unknown): ProposalScenario {
   if (!isObj(raw) || !Array.isArray(raw.clusters) || !isObj(raw.scenario)) {
@@ -628,5 +703,7 @@ export function parseSizerScenario(raw: unknown): ProposalScenario {
     clusters,
     externalStorage: clusters.find((c) => c.externalStorage)?.externalStorage ?? null,
     dr: parseDr(sizing),
+    storage: parseStorage(sizing),
+    workloadVms: parseWorkloadVms(sizing),
   };
 }

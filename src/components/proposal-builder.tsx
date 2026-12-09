@@ -22,8 +22,12 @@ import {
   drFlowsOf,
   drLicensingIssues,
   drReplicationOf,
+  clusterCores,
+  defaultQtyFor,
   edgeLicensingIssues,
-  edgeVmCount,
+  licenseCoverageIssues,
+  lineClusters,
+  primaryBaseLine,
   EXTERNAL_STORAGE_VENDORS,
   implementationPlanOf,
   OPTION_SECTIONS,
@@ -59,7 +63,8 @@ import { hardwareImageFor, hardwareRearImageFor } from "@/lib/hardware-images";
 import { getProductIcon } from "@/lib/nutanix-icons";
 import { CONCEPT_ICONS, productConceptIcon } from "@/lib/concept-icons";
 import { blankImplementationPhase, IMPLEMENTATION_MAX_PHASES, NCI_EDITIONS_SOURCE as SOFTWARE_OPTIONS_URL, type EditionKey, type ImplementationPlan } from "@/lib/nci-editions";
-import { BASE_PLATFORMS, EDGE_LIMITS, EDGE_UNSUPPORTED_ADDONS, hasBrandIcon, isBasePlatform, LICENSE_CATALOG, LICENSE_PRODUCT_ORDER, licenseBlurb, licenseUnit, managerFor, newLicenseLine, VDI_UNSUPPORTED_ADDONS, type LicenseLine, type LicenseProductKey } from "@/lib/license-catalog";
+import { BASE_PLATFORMS, EDGE_LIMITS, EDGE_UNSUPPORTED_ADDONS, hasBrandIcon, isBasePlatform, LICENSE_CATALOG, LICENSE_PRODUCT_ORDER, licenseBlurb, licenseUnit, VDI_UNSUPPORTED_ADDONS, type LicenseLine, type LicenseProductKey } from "@/lib/license-catalog";
+import { addAddonLine, managerChoices, removeLicenseLine, setLinePlatform, splitLineByCluster, toggleLineCluster } from "@/lib/license-scope";
 import { ProposalBomPreview, ProposalConfigReview, ProposalTwoPager } from "@/components/proposal-preview";
 import { Button } from "@/components/ui";
 
@@ -1681,90 +1686,53 @@ function SoftwareScopeEditor({ doc, patch }: { doc: ProposalDoc; patch: (u: (d: 
 
 function LicensingEditor({ doc, patch }: { doc: ProposalDoc; patch: (u: (d: ProposalDoc) => ProposalDoc) => void }) {
   const lines = doc.licensing.lines;
-  const baseLine = lines.find((l) => isBasePlatform(l.product)) ?? null;
+  const scenario = doc.scenario;
+  const clusterNames = scenario.clusters.map((c) => c.name);
+  const multiCluster = clusterNames.length > 1;
+  const baseLines = lines.filter((l) => isBasePlatform(l.product));
   const addonLines = lines.filter((l) => !isBasePlatform(l.product));
 
-  const edgeBase = baseLine?.product === "EdgeInfrastructure";
-  const vdiBase = baseLine?.product === "EUC";
-  const edgeIssues = [...edgeLicensingIssues(doc), ...vdiLicensingIssues(doc)];
+  // Edge / VDI rules and notes show when any cluster is on that platform; an
+  // add-on is only off-limits when every cluster is.
+  const edgeBase = baseLines.some((l) => l.product === "EdgeInfrastructure");
+  const vdiBase = baseLines.some((l) => l.product === "EUC");
+  const allEdge = baseLines.length > 0 && baseLines.every((l) => l.product === "EdgeInfrastructure");
+  const allVdi = baseLines.length > 0 && baseLines.every((l) => l.product === "EUC");
+  const edgeIssues = [...licenseCoverageIssues(doc), ...edgeLicensingIssues(doc), ...vdiLicensingIssues(doc)];
 
-  const updateLine = (id: string, mut: (l: LicenseLine) => void) =>
+  const setLines = (u: (ls: LicenseLine[], d: ProposalDoc) => LicenseLine[]) =>
     patch((d) => {
-      const l = d.licensing.lines.find((x) => x.id === id);
-      if (l) {
-        const before = l.qty;
-        mut(l);
-        if (l.product === "CloudInfrastructure") d.meta.edition = l.tier as EditionKey;
-        // NCM-Edge is quoted at the same quantity as NCI-Edge.
-        if (l.product === "EdgeInfrastructure") {
-          const ncmEdge = d.licensing.lines.find((x) => x.product === "EdgeManager");
-          if (ncmEdge && ncmEdge.qty === before) ncmEdge.qty = l.qty;
-        }
-      }
+      d.licensing.lines = u(d.licensing.lines, d);
+      const nci = primaryBaseLine(d.licensing.lines.filter((l) => l.product === "CloudInfrastructure"), d.scenario);
+      if (nci) d.meta.edition = nci.tier as EditionKey;
       return d;
     });
-  const removeLine = (id: string) =>
-    patch((d) => ((d.licensing.lines = d.licensing.lines.filter((x) => x.id !== id || isBasePlatform(x.product))), d));
+
+  const updateLine = (id: string, mut: (l: LicenseLine) => void) =>
+    setLines((ls, d) =>
+      ls.map((l) => {
+        if (l.id !== id) return l;
+        const before = l.qty;
+        const next = { ...l };
+        mut(next);
+        // NCM-Edge is quoted at the same quantity as the NCI-Edge it manages.
+        if (next.product === "EdgeInfrastructure") {
+          const ncmEdge = ls.find((x) => x.product === "EdgeManager" && lineClusters(x, d.scenario).join() === lineClusters(next, d.scenario).join());
+          if (ncmEdge && ncmEdge.qty === before) ncmEdge.qty = next.qty;
+        }
+        return next;
+      }),
+    );
   const setTerm = (n: number) =>
     patch((d) => ((d.licensing.termYears = Math.max(1, Math.round(n) || 1)), d));
 
-  // Swap the base platform (NCI, NCI-VDI, NCI-Edge) in place, keeping the licensed quantity.
-  const setBasePlatform = (product: LicenseProductKey) =>
-    patch((d) => {
-      const cat = LICENSE_CATALOG[product];
-      const preferredTier = cat.tiers.includes("Pro") ? "Pro" : cat.tiers[cat.tiers.length - 1];
-      const base = d.licensing.lines.find((l) => isBasePlatform(l.product));
-      // Moving between per-core, per-VM and per-user metering resets the
-      // quantity. Concurrent users are not in a Sizer export, so they start at 0.
-      const qtyFor = (unit: string) =>
-        unit === "VMs" ? edgeVmCount(d.scenario) : unit === "users" ? 0 : Math.round(d.scenario.totals.cores);
-      if (base) {
-        const keepTier = cat.tiers.includes(base.tier) ? base.tier : preferredTier;
-        const unit = licenseUnit(product, keepTier);
-        if (base.unit !== unit) base.qty = qtyFor(unit);
-        base.product = product;
-        base.unit = unit;
-        base.tier = keepTier;
-      } else {
-        d.licensing.lines = [newLicenseLine(product, { tier: preferredTier, qty: qtyFor(licenseUnit(product, preferredTier)) }), ...d.licensing.lines];
-      }
-      // NCM follows the base: NCM-Edge on NCI-Edge, core-based NCM elsewhere.
-      const manager = managerFor(product);
-      const baseQty = d.licensing.lines.find((l) => isBasePlatform(l.product))?.qty ?? 0;
-      for (const l of d.licensing.lines) {
-        if ((l.product === "CloudManager" || l.product === "EdgeManager") && l.product !== manager) {
-          const mcat = LICENSE_CATALOG[manager];
-          l.product = manager;
-          l.unit = mcat.unit;
-          l.qty = baseQty;
-          if (!mcat.tiers.includes(l.tier)) l.tier = mcat.tiers[1] ?? mcat.tiers[0];
-        }
-      }
-      if (product === "CloudInfrastructure") {
-        const t = d.licensing.lines.find((l) => l.product === product)?.tier;
-        d.meta.edition = (t as EditionKey) ?? "Pro";
-      }
-      return d;
-    });
-
-  // Add-on chips toggle a product line on/off. NCM is metered on the cores of
-  // the clusters it manages, so it starts at the base platform's core count;
-  // other add-ons are metered on units the SE has to size by hand.
+  // Add-on chips toggle a product on (scoped to the clusters that can run it)
+  // or off (every line of it).
   const toggleAddon = (product: LicenseProductKey) =>
-    patch((d) => {
-      const exists = d.licensing.lines.some((l) => l.product === product);
-      if (exists) {
-        d.licensing.lines = d.licensing.lines.filter((l) => l.product !== product);
-        return d;
-      }
-      const base = d.licensing.lines.find((l) => isBasePlatform(l.product));
-      const qty = product === "CloudManager" || product === "EdgeManager" ? (base?.qty ?? Math.round(d.scenario.totals.cores)) : 0;
-      d.licensing.lines = [...d.licensing.lines, newLicenseLine(product, { qty })];
-      return d;
-    });
+    setLines((ls, d) => (ls.some((l) => l.product === product) ? ls.filter((l) => l.product !== product) : addAddonLine(ls, d.scenario, product)));
 
-  // The NCM chip offers whichever NCM variant pairs with the base platform.
-  const addonChoices = LICENSE_PRODUCT_ORDER.map((p) => (p === "CloudManager" ? managerFor(baseLine?.product) : p));
+  // The NCM chip offers whichever NCM variants pair with the base platforms in use.
+  const addonChoices = LICENSE_PRODUCT_ORDER.flatMap((p) => (p === "CloudManager" ? managerChoices(lines) : [p]));
 
   return (
     <div className="rounded-2xl border border-charcoal-200 bg-charcoal-50/60 p-3.5">
@@ -1777,27 +1745,22 @@ function LicensingEditor({ doc, patch }: { doc: ProposalDoc; patch: (u: (d: Prop
         </label>
       </div>
 
-      {/* Base platform: NCI, NCI-VDI or NCI-Edge (mutually exclusive). */}
-      <p className="mb-1 text-[11px] font-semibold text-charcoal-600">Base platform <span className="font-normal text-charcoal-400">(choose one)</span></p>
-      <div className="mb-2 grid grid-cols-3 gap-2">
-        {BASE_PLATFORMS.map((p) => {
-          const selected = baseLine?.product === p;
-          return (
-            <button key={p} type="button" onClick={() => setBasePlatform(p)} aria-pressed={selected} className={toggleClass(selected)}>
-              <span className={`flex h-4 w-4 items-center justify-center rounded-full border ${selected ? "border-iris-500 bg-iris-500 text-white" : "border-charcoal-300"}`}>
-                {selected ? <Check className="h-3 w-3" /> : null}
-              </span>
-              {LICENSE_CATALOG[p].label}
-            </button>
-          );
-        })}
-      </div>
+      {multiCluster ? (
+        <p className="mb-2 text-[11px] leading-snug text-charcoal-500">
+          Each cluster takes one base platform. Tap a cluster on a base line to move it there, or tap a selected one to license it on its own line
+          (e.g. a witness on NCI-Edge). Quantities still at their default follow the clusters in scope.
+        </p>
+      ) : null}
 
       <div className="space-y-2">
-        {(baseLine ? [baseLine, ...addonLines] : addonLines).map((l) => {
+        {[...baseLines, ...addonLines].map((l) => {
           const cat = LICENSE_CATALOG[l.product];
           const base = isBasePlatform(l.product);
           const conceptIcon = productConceptIcon(l.product);
+          const covered = lineClusters(l, scenario);
+          const removable = !base || baseLines.length > 1;
+          const inScope =
+            l.unit === "cores" ? `${fmtInt(clusterCores(scenario, covered))} cores in scope` : l.unit === "VMs" ? `${fmtInt(defaultQtyFor(scenario, "VMs", covered))} VMs quoted by Sizer in scope` : null;
           return (
             <div key={l.id} className={`rounded-xl border p-2.5 ${base ? "border-iris-200 bg-iris-50/60" : "border-charcoal-200 bg-white"}`}>
               <div className="flex items-center gap-2">
@@ -1813,12 +1776,34 @@ function LicensingEditor({ doc, patch }: { doc: ProposalDoc; patch: (u: (d: Prop
                 )}
                 <span className="text-xs font-semibold text-charcoal-800">{cat.label}{base ? " (base)" : ""}</span>
                 <span className="ml-auto truncate text-[11px] text-charcoal-500">{cat.category}</span>
-                {!base ? (
-                  <button onClick={() => removeLine(l.id)} className={`rounded bg-transparent text-charcoal-400 hover:text-rose-600 ${TACTILE}`} aria-label="Remove line">
+                {removable ? (
+                  <button
+                    onClick={() => setLines((ls, d) => removeLicenseLine(ls, d.scenario, l.id))}
+                    className={`rounded bg-transparent text-charcoal-400 hover:text-rose-600 ${TACTILE}`}
+                    aria-label="Remove line"
+                    title={base ? "Remove this base line; its clusters move to the main base platform" : "Remove line"}
+                  >
                     <X className="h-3.5 w-3.5" />
                   </button>
                 ) : null}
               </div>
+
+              {base ? (
+                <div className="mt-1.5 grid grid-cols-3 gap-1.5" role="group" aria-label="Base platform">
+                  {BASE_PLATFORMS.map((p) => {
+                    const selected = l.product === p;
+                    return (
+                      <button key={p} type="button" onClick={() => setLines((ls, d) => setLinePlatform(ls, d.scenario, l.id, p))} aria-pressed={selected} className={toggleClass(selected)}>
+                        <span className={`flex h-3.5 w-3.5 items-center justify-center rounded-full border ${selected ? "border-iris-500 bg-iris-500 text-white" : "border-charcoal-300"}`}>
+                          {selected ? <Check className="h-2.5 w-2.5" /> : null}
+                        </span>
+                        {LICENSE_CATALOG[p].label}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+
               {/* Tier descriptor, e.g. "NCI Pro: Rich data services, resilience and management features". */}
               <p className="mt-1 text-[11px] leading-snug text-charcoal-500">
                 <span className="font-semibold text-iris-700">{cat.label} {l.tier}:</span> {licenseBlurb(l.product, l.tier)}
@@ -1835,6 +1820,49 @@ function LicensingEditor({ doc, patch }: { doc: ProposalDoc; patch: (u: (d: Prop
                   <input type="number" min={0} value={l.qty} onChange={(e) => updateLine(l.id, (x) => { x.qty = Number(e.target.value) || 0; })} className="w-full text-xs" />
                 </label>
               </div>
+
+              {multiCluster ? (
+                <div className="mt-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] text-charcoal-500">Clusters</span>
+                    {covered.length > 1 ? (
+                      <button
+                        type="button"
+                        onClick={() => setLines((ls, d) => splitLineByCluster(ls, d.scenario, l.id))}
+                        className={`rounded bg-transparent text-[10px] font-semibold text-iris-700 hover:underline ${TACTILE}`}
+                        title="One line per cluster, so each can take its own tier and quantity"
+                      >
+                        Split by cluster
+                      </button>
+                    ) : null}
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap gap-1">
+                    {clusterNames.map((n) => {
+                      const on = covered.includes(n);
+                      const title = base
+                        ? on
+                          ? covered.length > 1 ? `License ${n} on its own line` : `${n} is licensed here`
+                          : `Move ${n} to this base platform`
+                        : on
+                          ? covered.length > 1 ? `Remove ${n} from this line` : `${n} is the only cluster on this line`
+                          : `Add ${n} to this line`;
+                      return (
+                        <button
+                          key={n}
+                          type="button"
+                          aria-pressed={on}
+                          title={title}
+                          onClick={() => setLines((ls, d) => toggleLineCluster(ls, d.scenario, l.id, n))}
+                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${TACTILE} ${on ? "border-iris-300 bg-iris-100 text-iris-700" : "border-charcoal-200 bg-white text-charcoal-400 hover:text-charcoal-700"}`}
+                        >
+                          {n}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {inScope ? <p className="mt-0.5 text-[10px] text-charcoal-400">{inScope}</p> : null}
+                </div>
+              ) : null}
             </div>
           );
         })}
@@ -1844,7 +1872,7 @@ function LicensingEditor({ doc, patch }: { doc: ProposalDoc; patch: (u: (d: Prop
       <div className="flex flex-wrap gap-1.5">
         {addonChoices.map((p) => {
           const added = addonLines.some((l) => l.product === p);
-          const unavailable = !added && ((edgeBase && EDGE_UNSUPPORTED_ADDONS.includes(p)) || (vdiBase && VDI_UNSUPPORTED_ADDONS.includes(p)));
+          const unavailable = !added && ((allEdge && EDGE_UNSUPPORTED_ADDONS.includes(p)) || (allVdi && VDI_UNSUPPORTED_ADDONS.includes(p)));
           return (
             <button
               key={p}
@@ -1852,7 +1880,7 @@ function LicensingEditor({ doc, patch }: { doc: ProposalDoc; patch: (u: (d: Prop
               onClick={() => toggleAddon(p)}
               aria-pressed={added}
               disabled={unavailable}
-              title={unavailable ? `Not available with ${edgeBase ? "NCI-Edge" : "NCI-VDI"}` : undefined}
+              title={unavailable ? `Not available with ${allEdge ? "NCI-Edge" : "NCI-VDI"}` : undefined}
               className={`${toggleClass(added)} disabled:cursor-not-allowed disabled:opacity-40`}
             >
               {added ? <Check className="h-3 w-3 text-iris-500" /> : <span className="text-charcoal-400">+</span>}

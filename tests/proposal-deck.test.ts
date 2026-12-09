@@ -449,6 +449,33 @@ test("the current-estate section renders cleanly when an environment is attached
   assert.deepEqual(parts, ["PART ONE", "PART TWO", "PART THREE", "PART FOUR"], `unexpected section numbering: ${parts.join(", ")}`);
 });
 
+test("the comparison slide fits usable storage, both today figures and the long basis notes", async () => {
+  const doc = buildTwoOptionDoc();
+  doc.environment = sampleEnvironment();
+  // Sizer stats like a real 10-node RF2 export, plus DR replicas in the VM count.
+  for (const o of doc.hardwareOptions) {
+    o.scenario.storage = { rawTiB: 770, usableTiB: 336, usableN1TiB: 300, rf: 2, workloadTiB: 130, drReplicaTiB: 40, snapshotTiB: 5 };
+    o.scenario.workloadVms = { primary: 146, replica: 132 };
+    o.scenario.totals.vmCount = 278;
+  }
+  const slides = await renderDeck(doc);
+  const slide = [...slides.values()].find((frames) => frames.some((f) => f.text === "Today Versus the Proposal"));
+  assert.ok(slide, "comparison slide missing");
+  const texts = slide.map((f) => f.text);
+  assert.ok(texts.includes("Usable storage"));
+  assert.ok(texts.some((t) => /allocated, .* used$/.test(t)), "today shows allocated and used");
+  assert.ok(texts.some((t) => /846\.6 TB of raw drive capacity/.test(t)), "raw is footnoted");
+  assert.ok(texts.some((t) => /132 DR replica copies/.test(t)), "replicas are footnoted");
+  for (let i = 0; i < slide.length; i++) {
+    // Footnotes stay above the footer; 8.5pt runs about 170 chars a line.
+    // (The footer itself sits below 6.74 and is not body content.)
+    if (slide[i].y < 6.74) assert.ok(slide[i].y + slide[i].h <= 6.74 + 0.001, `"${slide[i].text.slice(0, 40)}" runs into the footer`);
+    for (let j = i + 1; j < slide.length; j++) {
+      assert.ok(!intersects(slide[i], slide[j]), `"${slide[i].text.slice(0, 40)}" overlaps "${slide[j].text.slice(0, 40)}"`);
+    }
+  }
+});
+
 test("a deck without an environment export is unchanged", async () => {
   const slides = await renderDeck(buildTwoOptionDoc());
   const titles = [...slides.values()].flat().map((f) => f.text);
@@ -493,7 +520,7 @@ test("storage utilization is weighted across both tiers", () => {
     license: null,
     externalStorage: null,
   };
-  const storage = capacityRows(hybrid).find((r) => r.label === "Usable Storage");
+  const storage = capacityRows(hybrid).find((r) => r.label === "Raw Storage");
   assert.ok(storage);
   assert.equal(storage.pctLabel, "37%");
   assert.match(storage.detail ?? "", /Flash 88%/);

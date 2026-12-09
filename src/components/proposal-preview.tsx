@@ -26,9 +26,10 @@ import {
   composeExecutiveSummary,
   dealTypeOf,
   executiveSummaryOf,
+  lineScopeLabel,
 } from "@/lib/proposal-doc";
 
-const { fmtInt, tib } = proposalHelpers;
+const { fmtInt, tb } = proposalHelpers;
 const PURPLE = cssHex(NUTANIX.purple);
 
 const FONT = { fontFamily: "'Montserrat', system-ui, sans-serif" } as const;
@@ -381,7 +382,10 @@ export function ProposalTwoPager({
               <tbody>
                 {licLines.map((l) => (
                   <tr key={l.id}>
-                    <td className="px-2 py-1 font-semibold text-charcoal-800">{LICENSE_CATALOG[l.product].label}</td>
+                    <td className="px-2 py-1 font-semibold text-charcoal-800">
+                      {LICENSE_CATALOG[l.product].label}
+                      {lineScopeLabel(l, doc.scenario) ? <span className="block text-[9px] font-normal text-charcoal-500">{lineScopeLabel(l, doc.scenario)}</span> : null}
+                    </td>
                     <td className="px-2 py-1 text-charcoal-600">{l.tier}</td>
                     <td className="px-2 py-1 text-right text-charcoal-600">{fmtInt(l.qty)} {l.unit}</td>
                   </tr>
@@ -450,7 +454,7 @@ export function ProposalTwoPager({
                 <td className="px-2 py-1" />
                 <td className="px-2 py-1 text-right">{fmtInt(t.cores)}</td>
                 <td className="px-2 py-1 text-right">{fmtInt(t.ramGiB)}</td>
-                <td className="px-2 py-1 text-right">{tib(t.ssdTiB + t.hddTiB)}</td>
+                <td className="px-2 py-1 text-right">{tb(t.ssdTiB + t.hddTiB)}</td>
               </tr>
             </tbody>
           </table>
@@ -563,7 +567,7 @@ export function ProposalConfigReview({
                 <th className={`${th} text-left`}>Hardware</th>
                 <th className={`${th} text-right`}>Cores</th>
                 <th className={`${th} text-right`}>Memory</th>
-                <th className={`${th} text-right`}>Usable</th>
+                <th className={`${th} text-right`}>Raw</th>
                 <th className={`${th} text-right`}>CPU %</th>
                 <th className={`${th} text-right`}>Mem %</th>
                 <th className={`${th} text-right`}>Storage %</th>
@@ -584,11 +588,11 @@ export function ProposalConfigReview({
                     <td className="whitespace-nowrap px-2 py-1 text-right">{fmtInt(c.capacity.cores)}</td>
                     <td className="whitespace-nowrap px-2 py-1 text-right">{fmtInt(c.capacity.ramGiB)} GB</td>
                     <td className="whitespace-nowrap px-2 py-1 text-right">
-                      {tib(c.capacity.ssdTiB + c.capacity.hddTiB)}
+                      {tb(c.capacity.ssdTiB + c.capacity.hddTiB)}
                       {hybrid ? (
                         <span className="block text-[8.5px] leading-tight text-charcoal-500">
-                          <span className="block">Flash {tib(c.capacity.ssdTiB)}</span>
-                          <span className="block">HDD {tib(c.capacity.hddTiB)}</span>
+                          <span className="block">Flash {tb(c.capacity.ssdTiB)}</span>
+                          <span className="block">HDD {tb(c.capacity.hddTiB)}</span>
                         </span>
                       ) : null}
                     </td>
@@ -613,7 +617,7 @@ export function ProposalConfigReview({
                   <td className="whitespace-nowrap px-2 py-1">{fmtInt(s.totals.nodes)} nodes</td>
                   <td className="whitespace-nowrap px-2 py-1 text-right">{fmtInt(s.totals.cores)}</td>
                   <td className="whitespace-nowrap px-2 py-1 text-right">{fmtInt(s.totals.ramGiB)} GB</td>
-                  <td className="whitespace-nowrap px-2 py-1 text-right">{tib(s.totals.ssdTiB + s.totals.hddTiB)}</td>
+                  <td className="whitespace-nowrap px-2 py-1 text-right">{tb(s.totals.ssdTiB + s.totals.hddTiB)}</td>
                   <td className="px-2 py-1" colSpan={showN1 ? 4 : 3} />
                 </tr>
               ) : null}
@@ -668,7 +672,10 @@ export function ProposalConfigReview({
             <tbody>
               {licLines.map((l) => (
                 <tr key={l.id} className="border-b border-charcoal-100">
-                  <td className="px-2 py-1 font-semibold text-charcoal-800">{LICENSE_CATALOG[l.product].label}</td>
+                  <td className="px-2 py-1 font-semibold text-charcoal-800">
+                    {LICENSE_CATALOG[l.product].label}
+                    {lineScopeLabel(l, doc.scenario) ? <span className="block text-[9px] font-normal text-charcoal-500">{lineScopeLabel(l, doc.scenario)}</span> : null}
+                  </td>
                   <td className="px-2 py-1 text-charcoal-600">{l.tier}</td>
                   <td className="px-2 py-1 text-right text-charcoal-600">{fmtInt(l.qty)} {l.unit}</td>
                 </tr>

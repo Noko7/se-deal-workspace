@@ -216,53 +216,190 @@ export function edgeVmCount(scenario: ProposalScenario): number {
   return Math.round(quoted || scenario.totals.vmCount || 0);
 }
 
+// ---------------------------------------------------------------------------
+// Cluster scope. A license line covers the clusters it names, or every cluster
+// in the option when it names none (the only shape before per-cluster scope).
+// ---------------------------------------------------------------------------
+
+/** Cluster names a line licenses, limited to clusters the scenario has. */
+export function lineClusters(line: Pick<LicenseLine, "clusters">, scenario: ProposalScenario): string[] {
+  const all = scenario.clusters.map((c) => c.name);
+  if (!line.clusters?.length) return all;
+  return all.filter((n) => line.clusters!.includes(n));
+}
+
+/** True when a line names only some of the option's clusters. */
+export function isScopedLine(line: Pick<LicenseLine, "clusters">, scenario: ProposalScenario): boolean {
+  return Boolean(line.clusters?.length) && lineClusters(line, scenario).length < scenario.clusters.length;
+}
+
+/** "Prod (Site A), FS3 (Site-B)" for a scoped line; null when it covers every cluster. */
+export function lineScopeLabel(line: Pick<LicenseLine, "clusters">, scenario: ProposalScenario): string | null {
+  return isScopedLine(line, scenario) ? lineClusters(line, scenario).join(", ") : null;
+}
+
+/** Physical cores across the named clusters. */
+export function clusterCores(scenario: ProposalScenario, names: string[]): number {
+  return Math.round(scenario.clusters.filter((c) => names.includes(c.name)).reduce((s, c) => s + c.capacity.cores, 0));
+}
+
+/** VMs Sizer quoted on NCI-Edge for the named clusters. */
+function clusterEdgeVms(scenario: ProposalScenario, names: string[]): number {
+  return Math.round(scenario.clusters.filter((c) => names.includes(c.name)).reduce((s, c) => s + (c.license?.edge ? (c.license.vms ?? 0) : 0), 0));
+}
+
+/**
+ * Default quantity for a line covering `names`: physical cores for per-core
+ * products, the Edge VMs Sizer quoted for per-VM products, else 0 (sized by
+ * hand). Every-cluster scope keeps the scenario-wide figures used before.
+ */
+export function defaultQtyFor(scenario: ProposalScenario, unit: string, names: string[]): number {
+  const all = names.length >= scenario.clusters.length;
+  if (unit === "cores") return all ? Math.round(scenario.totals.cores) : clusterCores(scenario, names);
+  if (unit === "VMs") return all ? edgeVmCount(scenario) : clusterEdgeVms(scenario, names);
+  return 0;
+}
+
+const plural = (n: number, one: string, many = `${one}s`) => (n === 1 ? one : many);
+const scopeSuffix = (line: LicenseLine, scenario: ProposalScenario) => {
+  const label = lineScopeLabel(line, scenario);
+  return label ? ` on ${label}` : "";
+};
+
+/** The base-platform line licensing the most cores: the design's headline platform. */
+export function primaryBaseLine(lines: LicenseLine[], scenario: ProposalScenario): LicenseLine | null {
+  const bases = lines.filter((l) => isBasePlatform(l.product));
+  if (bases.length < 2) return bases[0] ?? null;
+  const weight = (l: LicenseLine) => clusterCores(scenario, lineClusters(l, scenario));
+  return bases.reduce((best, l) => (weight(l) > weight(best) ? l : best), bases[0]);
+}
+
+/** "NCI Ultimate", or "NCI Ultimate + NCI-Edge Starter" when clusters differ. */
+export function baseLabelOf(lines: LicenseLine[], scenario: ProposalScenario): string | null {
+  const primary = primaryBaseLine(lines, scenario);
+  if (!primary) return null;
+  const labels = [primary, ...lines.filter((l) => isBasePlatform(l.product) && l !== primary)].map(
+    (l) => `${LICENSE_CATALOG[l.product].label} ${l.tier}`,
+  );
+  return [...new Set(labels)].join(" + ");
+}
+
 /**
  * Where a design breaks the published NCI-Edge / NCM-Edge rules. Empty when the
- * design is not on NCI-Edge and quotes no NCM-Edge. Per-VM memory (96 GB max)
- * cannot be checked from a Sizer export, so it is not reported here.
+ * design is not on NCI-Edge and quotes no NCM-Edge. Rules apply only to the
+ * clusters an NCI-Edge line covers, so a one-node witness on NCI-Edge does not
+ * drag the core-licensed production clusters under Edge limits. Per-VM memory
+ * (96 GB max) cannot be checked from a Sizer export, so it is not reported.
  */
 export function edgeLicensingIssues(doc: ProposalDoc): string[] {
+  const s = doc.scenario;
   const lines = doc.licensing.lines;
-  const base = lines.find((l) => isBasePlatform(l.product));
-  const edge = base?.product === "EdgeInfrastructure" ? base : null;
-  const ncmEdge = lines.find((l) => l.product === "EdgeManager");
+  const edges = lines.filter((l) => l.product === "EdgeInfrastructure");
+  const ncmEdges = lines.filter((l) => l.product === "EdgeManager");
+  const edgeClusters = new Set(edges.flatMap((l) => lineClusters(l, s)));
   const issues: string[] = [];
-  if (ncmEdge && !edge) issues.push("NCM-Edge is only to be used with NCI-Edge licenses. Switch the base platform to NCI-Edge or use NCM.");
-  if (!edge) return issues;
+  if (ncmEdges.length && !edges.length) issues.push("NCM-Edge is only to be used with NCI-Edge licenses. Switch the base platform to NCI-Edge or use NCM.");
+  if (!edges.length) return issues;
 
   const { maxNodesPerCluster, maxVmsPerCluster, maxTermMonths } = EDGE_LIMITS;
-  for (const c of doc.scenario.clusters) {
-    if (c.nodes > maxNodesPerCluster) {
+  for (const c of s.clusters) {
+    if (edgeClusters.has(c.name) && c.nodes > maxNodesPerCluster) {
       issues.push(`${c.name} has ${fmtInt(c.nodes)} nodes. An NCI-Edge cluster may not exceed ${maxNodesPerCluster} nodes.`);
     }
   }
-  const clusters = Math.max(1, doc.scenario.clusters.length);
-  const cap = maxVmsPerCluster * clusters;
-  if (edge.qty > cap) {
-    issues.push(
-      `${fmtInt(edge.qty)} VMs are licensed across ${fmtInt(clusters)} ${clusters === 1 ? "cluster" : "clusters"}, above the ${maxVmsPerCluster} concurrently powered-on VMs allowed per NCI-Edge cluster (${fmtInt(cap)} total).`,
+  for (const edge of edges) {
+    const names = lineClusters(edge, s);
+    const clusters = Math.max(1, names.length);
+    const cap = maxVmsPerCluster * clusters;
+    const where = scopeSuffix(edge, s);
+    if (edge.qty > cap) {
+      issues.push(
+        `${fmtInt(edge.qty)} VMs are licensed across ${fmtInt(clusters)} ${plural(clusters, "cluster")}${where}, above the ${maxVmsPerCluster} concurrently powered-on VMs allowed per NCI-Edge cluster (${fmtInt(cap)} total).`,
+      );
+    }
+    // The scenario's VM count is design-wide, so it only speaks to an Edge
+    // line that covers every cluster.
+    const vms = s.totals.vmCount;
+    if (!isScopedLine(edge, s) && vms != null && vms > cap && edge.qty <= cap) {
+      issues.push(`The sized workload has ${fmtInt(vms)} VMs, above the ${fmtInt(cap)} NCI-Edge allows across ${fmtInt(clusters)} ${plural(clusters, "cluster")}.`);
+    }
+    if (!edge.qty) issues.push(`Set the NCI-Edge quantity${where} to the maximum number of concurrently powered-on VMs.`);
+    const addonsHere = lines.filter(
+      (l) => !isBasePlatform(l.product) && l.product !== "EdgeManager" && !EDGE_UNSUPPORTED_ADDONS.includes(l.product) && lineClusters(l, s).some((n) => names.includes(n)),
     );
+    if (edge.tier === "Pro" && addonsHere.length) issues.push(`No add-ons are supported on NCI-Edge Pro${where}.`);
   }
-  const vms = doc.scenario.totals.vmCount;
-  if (vms != null && vms > cap && edge.qty <= cap) {
-    issues.push(`The sized workload has ${fmtInt(vms)} VMs, above the ${fmtInt(cap)} NCI-Edge allows across ${fmtInt(clusters)} ${clusters === 1 ? "cluster" : "clusters"}.`);
+  const edgeQty = edges.reduce((sum, l) => sum + l.qty, 0);
+  const ncmEdgeQty = ncmEdges.reduce((sum, l) => sum + l.qty, 0);
+  if (ncmEdges.length && ncmEdgeQty !== edgeQty) {
+    issues.push(`NCM-Edge quantity (${fmtInt(ncmEdgeQty)}) should match the NCI-Edge quantity (${fmtInt(edgeQty)}).`);
   }
-  if (!edge.qty) issues.push("Set the NCI-Edge quantity to the maximum number of concurrently powered-on VMs.");
-  if (ncmEdge && ncmEdge.qty !== edge.qty) {
-    issues.push(`NCM-Edge quantity (${fmtInt(ncmEdge.qty)}) should match the NCI-Edge quantity (${fmtInt(edge.qty)}).`);
-  }
-  if (lines.some((l) => l.product === "CloudManager")) {
-    issues.push("NCM-Edge is the per-VM NCM offering for NCI-Edge clusters; this design quotes core-based NCM.");
+  for (const m of ncmEdges) {
+    const off = lineClusters(m, s).filter((n) => !edgeClusters.has(n));
+    if (off.length) issues.push(`NCM-Edge covers ${off.join(", ")}, which ${off.length === 1 ? "is" : "are"} not on NCI-Edge. Use core-based NCM there.`);
   }
   for (const l of lines) {
+    const onEdge = lineClusters(l, s).filter((n) => edgeClusters.has(n));
+    if (!onEdge.length) continue;
+    if (l.product === "CloudManager") {
+      issues.push(
+        edgeClusters.size === s.clusters.length && !isScopedLine(l, s)
+          ? "NCM-Edge is the per-VM NCM offering for NCI-Edge clusters; this design quotes core-based NCM."
+          : `NCM-Edge is the per-VM NCM offering for NCI-Edge clusters; core-based NCM covers ${onEdge.join(", ")}. Scope NCM to the other clusters.`,
+      );
+    }
     if (EDGE_UNSUPPORTED_ADDONS.includes(l.product)) {
       issues.push(`${LICENSE_CATALOG[l.product].label} is not available with NCI-Edge (Cloud Native and Database Service add-ons are not offered on NCI-Edge).`);
     }
   }
-  const otherAddons = lines.filter((l) => !isBasePlatform(l.product) && l.product !== "EdgeManager" && !EDGE_UNSUPPORTED_ADDONS.includes(l.product));
-  if (edge.tier === "Pro" && otherAddons.length) issues.push("No add-ons are supported on NCI-Edge Pro.");
   if (doc.licensing.termYears * 12 > maxTermMonths) {
     issues.push(`NCI-Edge terms run ${EDGE_LIMITS.minTermMonths} to ${maxTermMonths} months; ${doc.licensing.termYears} years is longer.`);
+  }
+  return issues;
+}
+
+/**
+ * Whether every cluster carries exactly one base platform, scopes name real
+ * clusters, and per-core lines cover the cores of the clusters they license.
+ */
+export function licenseCoverageIssues(doc: ProposalDoc): string[] {
+  const s = doc.scenario;
+  const lines = doc.licensing.lines;
+  const all = s.clusters.map((c) => c.name);
+  const issues: string[] = [];
+  const name = (l: LicenseLine) => `${LICENSE_CATALOG[l.product].label} ${l.tier}`;
+
+  for (const l of lines) {
+    const missing = (l.clusters ?? []).filter((n) => !all.includes(n));
+    if (missing.length) issues.push(`${name(l)} lists ${missing.join(", ")}, which ${missing.length === 1 ? "is not a cluster" : "are not clusters"} in this option.`);
+  }
+
+  const bases = lines.filter((l) => isBasePlatform(l.product));
+  if (bases.length && all.length) {
+    for (const c of all) {
+      const n = bases.filter((l) => lineClusters(l, s).includes(c)).length;
+      if (n === 0) issues.push(`${c} has no base platform license (NCI, NCI-VDI or NCI-Edge).`);
+      if (n > 1) issues.push(`${c} is licensed by ${n} base platform lines; give each cluster exactly one.`);
+    }
+  }
+
+  // NCI and NCM are licensed on every physical core of the clusters they cover.
+  for (const l of lines) {
+    if (l.unit !== "cores" || (l.product !== "CloudInfrastructure" && l.product !== "CloudManager")) continue;
+    const names = lineClusters(l, s);
+    const cores = clusterCores(s, names);
+    if (names.length && l.qty < cores) {
+      issues.push(`${name(l)} licenses ${fmtInt(l.qty)} cores; ${names.length === all.length ? "the design has" : `${names.join(", ")} ${names.length === 1 ? "has" : "have"}`} ${fmtInt(cores)}.`);
+    }
+  }
+
+  // NCM on some core-licensed clusters but not others is usually an oversight.
+  const ncm = lines.filter((l) => l.product === "CloudManager");
+  if (ncm.length) {
+    const edgeClusters = new Set(lines.filter((l) => l.product === "EdgeInfrastructure").flatMap((l) => lineClusters(l, s)));
+    const covered = new Set(ncm.flatMap((l) => lineClusters(l, s)));
+    const without = all.filter((c) => !edgeClusters.has(c) && !covered.has(c));
+    if (without.length) issues.push(`NCM covers ${[...covered].join(", ")} but not ${without.join(", ")}. Add ${without.length === 1 ? "it" : "them"} to the NCM line if NCM should run everywhere.`);
   }
   return issues;
 }
@@ -334,7 +471,12 @@ export function replicationRequirement(base: LicenseLine | null, type: Replicati
 /** Where the design's replication outruns the quoted base platform. */
 export function drLicensingIssues(doc: ProposalDoc, flows: DrFlow[]): string[] {
   if (!flows.length) return [];
-  const base = basePlatformLine(doc);
+  // Replication is licensed on the clusters that replicate, so read the base
+  // platform covering them (the lowest tier, if they differ), not a witness.
+  const replicating = new Set(flows.flatMap((f) => [f.source, f.target]));
+  const rank = (t: string) => ["Starter", "Pro", "Ultimate"].indexOf(t);
+  const covering = doc.licensing.lines.filter((l) => isBasePlatform(l.product) && lineClusters(l, doc.scenario).some((n) => replicating.has(n)));
+  const base = covering.length ? covering.reduce((lo, l) => (rank(l.tier) < rank(lo.tier) ? l : lo), covering[0]) : basePlatformLine(doc);
   const product = base?.product ?? "CloudInfrastructure";
   const label = LICENSE_CATALOG[product].label;
   const tier = base?.tier ?? doc.meta.edition;
@@ -371,7 +513,11 @@ export function vdiLicensingIssues(doc: ProposalDoc): string[] {
   const vdi = lines.find((l) => l.product === "EUC");
   if (!vdi) return [];
   const issues: string[] = [];
-  const addons = lines.filter((l) => !isBasePlatform(l.product) && l.product !== managerFor("EUC"));
+  // Only add-ons licensed on the VDI clusters are bound by VDI's rules.
+  const vdiClusters = new Set(lines.filter((l) => l.product === "EUC").flatMap((l) => lineClusters(l, doc.scenario)));
+  const addons = lines.filter(
+    (l) => !isBasePlatform(l.product) && l.product !== managerFor("EUC") && lineClusters(l, doc.scenario).some((n) => vdiClusters.has(n)),
+  );
   for (const l of addons) {
     if (VDI_UNSUPPORTED_ADDONS.includes(l.product)) {
       issues.push(`${LICENSE_CATALOG[l.product].label} is not available with NCI-VDI (Cloud Native and Database Service add-ons are not offered on NCI-VDI).`);
@@ -386,14 +532,12 @@ export function vdiLicensingIssues(doc: ProposalDoc): string[] {
 
 /** The single base-platform license line (NCI or EUC), if present. */
 export function basePlatformLine(doc: ProposalDoc): LicenseLine | null {
-  return doc.licensing.lines.find((l) => isBasePlatform(l.product)) ?? null;
+  return primaryBaseLine(doc.licensing.lines, doc.scenario);
 }
 
 /** Human label for the base platform, e.g. "NCI Pro" or "EUC Ultimate". */
 export function basePlatformLabel(doc: ProposalDoc): string {
-  const base = basePlatformLine(doc);
-  if (!base) return `NCI ${doc.meta.edition}`;
-  return `${LICENSE_CATALOG[base.product].label} ${base.tier}`;
+  return baseLabelOf(doc.licensing.lines, doc.scenario) ?? `NCI ${doc.meta.edition}`;
 }
 
 const SIZER_ADDON_PRODUCT: Record<SizerAddOnLicense["product"], LicenseProductKey> = {
@@ -404,22 +548,36 @@ const SIZER_ADDON_PRODUCT: Record<SizerAddOnLicense["product"], LicenseProductKe
   NKP: "NKP",
 };
 
-// Add-ons Sizer already quoted (NCM, NUS, ...), one line per product with the
-// quantities summed across clusters. Editions Sizer named but the catalog does
-// not offer fall back to the catalog default.
-function sizerAddOnLines(scenario: ProposalScenario): LicenseLine[] {
-  const byProduct = new Map<LicenseProductKey, { tier: string; qty: number }>();
-  for (const cluster of scenario.clusters) {
-    for (const a of cluster.addOnLicenses ?? []) {
-      const product = SIZER_ADDON_PRODUCT[a.product];
-      const prev = byProduct.get(product);
-      if (prev) prev.qty += a.qty ?? 0;
-      else byProduct.set(product, { tier: a.edition, qty: a.qty ?? 0 });
-    }
+// Group per-cluster licenses into lines: one per product and edition, scoped to
+// the clusters that carry it. A group covering every cluster stays unscoped,
+// so a uniform design reads exactly as it did before per-cluster scope.
+function scopedLines(
+  scenario: ProposalScenario,
+  entries: { cluster: string; product: LicenseProductKey; tier: string; qty: number }[],
+): LicenseLine[] {
+  const groups = new Map<string, { product: LicenseProductKey; tier: string; qty: number; clusters: string[] }>();
+  for (const e of entries) {
+    const key = `${e.product}|${e.tier}`;
+    const g = groups.get(key) ?? { product: e.product, tier: e.tier, qty: 0, clusters: [] };
+    g.qty += e.qty;
+    if (!g.clusters.includes(e.cluster)) g.clusters.push(e.cluster);
+    groups.set(key, g);
   }
-  return [...byProduct].map(([product, { tier, qty }]) =>
-    newLicenseLine(product, { qty: Math.round(qty), ...(LICENSE_CATALOG[product].tiers.includes(tier) ? { tier } : {}) }),
+  return [...groups.values()].map((g) => {
+    const tier = LICENSE_CATALOG[g.product].tiers.includes(g.tier) ? g.tier : undefined;
+    const every = g.clusters.length >= scenario.clusters.length;
+    return newLicenseLine(g.product, { qty: Math.round(g.qty), ...(tier ? { tier } : {}), ...(every ? {} : { clusters: g.clusters }) });
+  });
+}
+
+// Add-ons Sizer already quoted (NCM, NUS, ...), per cluster, grouped by
+// product and edition. Editions the catalog does not offer fall back to the
+// catalog default.
+function sizerAddOnLines(scenario: ProposalScenario): LicenseLine[] {
+  const entries = scenario.clusters.flatMap((c) =>
+    (c.addOnLicenses ?? []).map((a) => ({ cluster: c.name, product: SIZER_ADDON_PRODUCT[a.product], tier: a.edition, qty: a.qty ?? 0 })),
   );
+  return scopedLines(scenario, entries);
 }
 
 const todayLabel = () =>
@@ -436,10 +594,38 @@ export const DEFAULT_TIMELINE: TimelineMilestone[] = [
 ];
 
 const fmtInt = (n: number) => Math.round(n).toLocaleString("en-US");
-const tib = (n: number) => `${n.toFixed(2)} TiB`;
-
-// TiB → TB (decimal) for the marketing-facing "usable capacity" rollup.
+// Sizer reports binary TiB; customer-facing storage is decimal TB, the way
+// drives are sold and the way Sizer's own proposal states raw and usable.
 const tibToTb = (tib: number) => tib * 1.099511627776;
+const tb = (tibValue: number) => `${tibToTb(tibValue).toLocaleString("en-US", { maximumFractionDigits: 1 })} TB`;
+
+/**
+ * Storage for a build, labeled for what it is. Raw is total drive capacity
+ * (Sizer's capacitySummary); usable is Sizer's extent store at the container
+ * RF: logical capacity after replication and CVM overhead, before compression
+ * or dedup. Usable is null when the export carries no stats.
+ */
+export function storageOf(scenario: ProposalScenario): { rawTiB: number; usableTiB: number | null; usableN1TiB: number | null; rf: number } {
+  const st = scenario.storage;
+  return {
+    rawTiB: st?.rawTiB ?? scenario.totals.ssdTiB + scenario.totals.hddTiB,
+    usableTiB: st?.usableTiB ?? null,
+    usableN1TiB: st?.usableN1TiB ?? null,
+    rf: st?.rf ?? 2,
+  };
+}
+
+/** "369 TB usable (845 TB raw)", or "845 TB raw" when usable is unknown. */
+export function storagePhrase(scenario: ProposalScenario): string {
+  const s = storageOf(scenario);
+  return s.usableTiB != null ? `${tb(s.usableTiB)} usable (${tb(s.rawTiB)} raw)` : `${tb(s.rawTiB)} raw`;
+}
+
+/** The headline storage figure for tables: usable when known, else raw, labeled. */
+export function storageHeadline(scenario: ProposalScenario): string {
+  const s = storageOf(scenario);
+  return s.usableTiB != null ? tb(s.usableTiB) : `${tb(s.rawTiB)} raw`;
+}
 
 /** Per-model node specs aggregated across the whole scenario, for the rollup. */
 export function hardwareRollup(scenario: ProposalScenario): HardwareRollupLine[] {
@@ -529,13 +715,15 @@ export type CapacityRow = {
  */
 export function capacityRows(c: ProposalCluster): CapacityRow[] {
   const u = c.utilization;
-  const usableTiB = c.capacity.ssdTiB + c.capacity.hddTiB;
+  // Per-cluster capacity in the export is raw drive capacity, and Sizer's
+  // storage utilization is measured against raw, so the row says raw.
+  const rawTiB = c.capacity.ssdTiB + c.capacity.hddTiB;
 
   // Show the tier split only when both tiers carry capacity — otherwise the
   // blended figure is simply the one tier's number and a breakdown adds noise.
   const hybrid = c.capacity.ssdTiB > 0 && c.capacity.hddTiB > 0 && u.ssd != null && u.hdd != null;
   const storageDetail = hybrid
-    ? `Flash ${formatPct(u.ssd as number)}% of ${tib(c.capacity.ssdTiB)} · HDD ${formatPct(u.hdd as number)}% of ${tib(c.capacity.hddTiB)}`
+    ? `Flash ${formatPct(u.ssd as number)}% of ${tb(c.capacity.ssdTiB)} · HDD ${formatPct(u.hdd as number)}% of ${tb(c.capacity.hddTiB)}`
     : null;
 
   const row = (label: string, value: string, pct: number | null, detail: string | null = null): CapacityRow => ({
@@ -549,13 +737,13 @@ export function capacityRows(c: ProposalCluster): CapacityRow[] {
   return [
     row("CPU Cores", fmtInt(c.capacity.cores), u.cpu),
     row("Memory", `${fmtInt(c.capacity.ramGiB)} GB`, u.ram),
-    row("Usable Storage", tib(usableTiB), u.storage, storageDetail),
+    row("Raw Storage", tb(rawTiB), u.storage, storageDetail),
   ];
 }
 
 function clusterSummaryLine(c: ProposalCluster): string {
   const skus = c.models.map((m) => `${m.nodes}× ${m.sku}`).join(" + ");
-  return `${c.name}: ${skus} · ${fmtInt(c.capacity.cores)} cores, ${fmtInt(c.capacity.ramGiB)} GB RAM, ${tib(c.capacity.ssdTiB + c.capacity.hddTiB)} usable`;
+  return `${c.name}: ${skus} · ${fmtInt(c.capacity.cores)} cores, ${fmtInt(c.capacity.ramGiB)} GB RAM, ${tb(c.capacity.ssdTiB + c.capacity.hddTiB)} raw`;
 }
 
 /** Infer the hardware vendor from the SKUs / OEM in the scenario. */
@@ -571,15 +759,18 @@ export function detectVendor(scenario: ProposalScenario): HardwareVendor {
 }
 
 /** Pick the predominant NCI edition across clusters. */
+// The design's NCI edition, weighted by cores so a witness or other small
+// cluster on another edition (or on NCI-Edge) cannot outvote production.
 function detectEdition(scenario: ProposalScenario): EditionKey {
-  const counts = new Map<EditionKey, number>();
-  for (const c of scenario.clusters) {
+  const weights = new Map<EditionKey, number>();
+  const core = scenario.clusters.filter((c) => !c.license?.edge);
+  for (const c of core.length ? core : scenario.clusters) {
     const e = editionFromLicense(c.license?.edition);
-    counts.set(e, (counts.get(e) ?? 0) + 1);
+    weights.set(e, (weights.get(e) ?? 0) + Math.max(1, c.capacity.cores));
   }
   let best: EditionKey = "Pro";
   let max = -1;
-  for (const [e, n] of counts) if (n > max) ((max = n), (best = e));
+  for (const [e, n] of weights) if (n > max) ((max = n), (best = e));
   return best;
 }
 
@@ -640,7 +831,7 @@ export function proposalNarrative(
   const t = scenario.totals;
   const customer = scenario.meta.customer;
   const clusterLine = scenario.clusters.length === 1 ? "a single cluster" : `${t.clusters} clusters`;
-  const usable = tib(t.ssdTiB + t.hddTiB);
+  const usable = storagePhrase(scenario);
   const type: DealType = typeof dealType === "boolean" ? (dealType ? "externalStorage" : "new") : dealType;
 
   if (type === "refresh") {
@@ -648,7 +839,7 @@ export function proposalNarrative(
       title: dealTitle("refresh", customer),
       executiveSummary:
         `${customer}: a refresh of the existing Nutanix environment onto ${fmtInt(t.nodes)} new nodes across ${clusterLine} -- ` +
-        `${fmtInt(t.cores)} CPU cores, ${fmtInt(t.ramGiB)} GB memory, ${usable} usable capacity.` +
+        `${fmtInt(t.cores)} CPU cores, ${fmtInt(t.ramGiB)} GB memory, ${usable}.` +
         failoverClause(scenario) +
         ` Subject to hardware compatibility, new nodes join the running cluster and older nodes are removed online, ` +
         `so workloads, tools and operations carry forward on supported hardware with room to grow.`,
@@ -673,7 +864,7 @@ export function proposalNarrative(
       },
       currentState: refreshCurrentState(environment) ?? ["Hardware approaching end of support", "Limited headroom for growth", "Software currency tied to aging hardware"],
       proposedState: [
-        `${fmtInt(t.nodes)} new nodes, ${usable} usable capacity`,
+        `${fmtInt(t.nodes)} new nodes, ${usable}`,
         "Headroom for growth on supported hardware",
         "Software and firmware kept current with LCM",
       ],
@@ -713,7 +904,7 @@ export function proposalNarrative(
     title: dealTitle("new", customer),
     executiveSummary:
       `${customer}: ${fmtInt(t.nodes)} nodes across ${clusterLine} on Nutanix Cloud Infrastructure (NCI) with AHV -- ` +
-      `${fmtInt(t.cores)} CPU cores, ${fmtInt(t.ramGiB)} GB memory, ${usable} usable capacity.` +
+      `${fmtInt(t.cores)} CPU cores, ${fmtInt(t.ramGiB)} GB memory, ${usable}.` +
       failoverClause(scenario) +
       ` One system for compute and storage; capacity is added by adding a node.`,
     challengesIntro: "Current setup:",
@@ -730,7 +921,7 @@ export function proposalNarrative(
     },
     currentState: ["Limited headroom for growth", "Inconsistent DR/replication coverage", "Recovery time exceeds target"],
     proposedState: [
-      `${fmtInt(t.nodes)} nodes, ${usable} usable capacity`,
+      `${fmtInt(t.nodes)} nodes, ${usable}`,
       "Every VM covered by DR/replication",
       "Recovery time reduced",
     ],
@@ -756,7 +947,7 @@ function estateSummary(environment: CurrentEnvironment | null | undefined): stri
   const os = (p.guestOs ?? []).slice(0, 2).map((g) => g.name).filter(Boolean);
   return (
     `Today ${fmtInt(p.totalVms)} VMs run on ${fmtInt(p.hosts)} hosts${top.length ? ` (${top.join(", ")})` : ""} across ${clusters}${platform}: ` +
-    `${fmtInt(p.totalCpuCores)} cores, ${fmtInt(p.totalMemoryGiB)} GB memory${storage ? `, ${tib(storage)} of storage in use` : ""}.` +
+    `${fmtInt(p.totalCpuCores)} cores, ${fmtInt(p.totalMemoryGiB)} GB memory${storage ? `, ${tb(storage)} of storage in use` : ""}.` +
     (os.length ? ` Guest OS mix led by ${os.join(" and ")}.` : "")
   );
 }
@@ -779,11 +970,11 @@ export function composeExecutiveSummary(doc: ProposalDoc): string {
   const line = (o: HardwareOption) => {
     const t = o.scenario.totals;
     const lic = licensingOf(doc, o);
-    const base = lic.lines.find((l) => isBasePlatform(l.product));
-    const sw = base ? `${LICENSE_CATALOG[base.product].label} ${base.tier}, ${lic.termYears}-year term` : `${lic.termYears}-year term`;
+    const baseLabel = baseLabelOf(lic.lines, o.scenario);
+    const sw = baseLabel ? `${baseLabel}, ${lic.termYears}-year term` : `${lic.termYears}-year term`;
     return (
       `${optionTitle(o)}${o.recommended ? " (recommended)" : ""}, ${o.name}: ${fmtInt(t.nodes)} nodes, ${fmtInt(t.cores)} cores, ` +
-      `${fmtInt(t.ramGiB)} GB memory, ${tib(t.ssdTiB + t.hddTiB)} usable; ${sw}.`
+      `${fmtInt(t.ramGiB)} GB memory, ${storagePhrase(o.scenario)}; ${sw}.`
     );
   };
   const tail =
@@ -866,17 +1057,33 @@ export function scenarioTerms(scenario: ProposalScenario): { termYears: number; 
 
 /** Software scope as Sizer quoted it for one build: base platform, add-ons, terms. */
 export function defaultLicensing(scenario: ProposalScenario): OptionLicensing {
-  // Designs license on NCI, external-storage builds included; a scenario Sizer
-  // quoted on NCI-Edge stays on the per-VM Edge base. Clamp the detected edition
-  // to the tiers the chosen base platform actually offers.
+  // Each cluster keeps the base platform Sizer quoted for it: core-based NCI,
+  // or per-VM NCI-Edge (e.g. a one-node witness quoted SW-NCI-E-STR at 1 VM).
+  // A cluster Sizer quoted no NCI for takes the design's detected edition.
   const detectedEdition = detectEdition(scenario);
-  const edgeQuoted = scenario.clusters.some((c) => c.license?.edge);
-  const baseProduct: LicenseProductKey = edgeQuoted ? "EdgeInfrastructure" : "CloudInfrastructure";
-  const baseTier = LICENSE_CATALOG[baseProduct].tiers.includes(detectedEdition) ? detectedEdition : "Pro";
-  const baseQty = edgeQuoted ? edgeVmCount(scenario) : Math.round(scenario.totals.cores);
+  const entries = scenario.clusters.map((c) => {
+    const edge = Boolean(c.license?.edge);
+    const product: LicenseProductKey = edge ? "EdgeInfrastructure" : "CloudInfrastructure";
+    const edition = c.license?.edition ?? detectedEdition;
+    const tier = LICENSE_CATALOG[product].tiers.includes(edition) ? edition : "Pro";
+    const qty = edge ? (c.license?.vms ?? 0) : (c.license?.cores ?? c.capacity.cores);
+    return { cluster: c.name, product, tier, qty };
+  });
+  // The base licensing the most cores leads, so the editor and deck open on
+  // the production platform rather than a witness.
+  let bases = scopedLines(scenario, entries).sort(
+    (a, b) => clusterCores(scenario, lineClusters(b, scenario)) - clusterCores(scenario, lineClusters(a, scenario)),
+  );
+  // One base across every cluster keeps the scenario-wide quantity (the Edge
+  // VM fallback included), as before per-cluster scope.
+  if (bases.length === 1) {
+    const b = bases[0];
+    b.qty = b.product === "EdgeInfrastructure" ? edgeVmCount(scenario) : Math.round(scenario.totals.cores);
+  }
+  if (!bases.length) bases = [newLicenseLine("CloudInfrastructure", { tier: detectedEdition, qty: Math.round(scenario.totals.cores) })];
   return {
     ...scenarioTerms(scenario),
-    lines: [newLicenseLine(baseProduct, { tier: baseTier, qty: baseQty }), ...sizerAddOnLines(scenario)],
+    lines: [...bases, ...sizerAddOnLines(scenario)],
   };
 }
 
@@ -891,7 +1098,7 @@ export function licensingOf(doc: ProposalDoc, option: HardwareOption): OptionLic
 /** Do the options quote different software (editions, quantities or terms)? */
 export function licensingDiffers(doc: ProposalDoc): boolean {
   const key = (l: OptionLicensing) =>
-    JSON.stringify([l.termYears, l.supportTerm, l.lines.map((x) => [x.product, x.tier, x.qty, x.unit])]);
+    JSON.stringify([l.termYears, l.supportTerm, l.lines.map((x) => [x.product, x.tier, x.qty, x.unit, [...(x.clusters ?? [])].sort()])]);
   return new Set((doc.hardwareOptions ?? []).map((o) => key(licensingOf(doc, o)))).size > 1;
 }
 
@@ -955,9 +1162,9 @@ export function sizingFlags(scenario: ProposalScenario): string[] {
     if (over(u.cpu)) flags.push(`${c.name}: CPU is sized at ${formatPct(u.cpu)}% of available capacity.`);
     if (over(u.ram)) flags.push(`${c.name}: memory is sized at ${formatPct(u.ram)}% of available capacity.`);
     const hybrid = c.capacity.ssdTiB > 0 && c.capacity.hddTiB > 0;
-    if (hybrid && over(u.ssd)) flags.push(`${c.name}: the flash (SSD/NVMe) tier is sized at ${formatPct(u.ssd)}% of usable flash capacity.`);
-    if (hybrid && over(u.hdd)) flags.push(`${c.name}: the HDD tier is sized at ${formatPct(u.hdd)}% of usable HDD capacity.`);
-    if (!hybrid && over(u.storage)) flags.push(`${c.name}: storage is sized at ${formatPct(u.storage)}% of usable capacity.`);
+    if (hybrid && over(u.ssd)) flags.push(`${c.name}: the flash (SSD/NVMe) tier is sized at ${formatPct(u.ssd)}% of flash capacity.`);
+    if (hybrid && over(u.hdd)) flags.push(`${c.name}: the HDD tier is sized at ${formatPct(u.hdd)}% of HDD capacity.`);
+    if (!hybrid && over(u.storage)) flags.push(`${c.name}: storage is sized at ${formatPct(u.storage)}% of capacity.`);
     if (over(c.failover.nMinus1)) {
       flags.push(
         `${c.name}: with one node offline (failure or planned maintenance), the cluster would run at ${formatPct(c.failover.nMinus1)}% of its remaining capacity, so workloads may be affected until the node is restored.`,
@@ -986,7 +1193,7 @@ export function buildConfigReview(doc: ProposalDoc): ConfigReview {
     notes,
     assumptions: [
       `Sized in Nutanix Sizer from ${workload} provided by ${customer}${s.meta.createdDate ? ` (scenario dated ${s.meta.createdDate})` : ""}.`,
-      "Usable capacity is after Nutanix data-resiliency overhead, as calculated by Nutanix Sizer.",
+      `Usable capacity is logical capacity after RF${storageOf(s).rf} data replication and Nutanix CVM overhead, before compression or deduplication, as calculated by Nutanix Sizer. Raw is total drive capacity.`,
       "Utilization figures reflect the sized workload.",
       ...(hasFailover ? ["Resiliency (N-1) shows cluster load with one node offline for a failure or planned maintenance."] : []),
       "No additional growth is included beyond the sized workload, unless listed here.",
@@ -1099,7 +1306,7 @@ function syncToRecommended(doc: ProposalDoc, previousId: string | null): Proposa
     const incoming = rec.licensing ?? defaultLicensing(rec.scenario);
     doc.licensing = { ...doc.licensing, termYears: incoming.termYears, lines: incoming.lines };
     doc.meta.supportTerm = incoming.supportTerm;
-    const base = incoming.lines.find((l) => l.product === "CloudInfrastructure");
+    const base = primaryBaseLine(incoming.lines.filter((l) => l.product === "CloudInfrastructure"), rec.scenario);
     if (base) doc.meta.edition = base.tier as EditionKey;
     delete rec.licensing;
   }
@@ -1179,10 +1386,13 @@ export function optionDifferences(doc: ProposalDoc, option: HardwareOption): str
   count("Nodes", a.nodes, b.nodes);
   count("CPU cores", a.cores, b.cores);
   count("Memory", a.ramGiB, b.ramGiB, " GB");
-  const usableA = a.ssdTiB + a.hddTiB;
-  const usableB = b.ssdTiB + b.hddTiB;
-  if (Math.abs(usableA - usableB) >= 0.05) {
-    out.push(`Usable storage: ${tib(usableA)} vs ${tib(usableB)} in ${vs} (${usableA > usableB ? "more" : "less"} capacity).`);
+  // Compare usable when both exports carry it, raw otherwise, and say which.
+  const sa = storageOf(option.scenario);
+  const sb = storageOf(base.scenario);
+  const both = sa.usableTiB != null && sb.usableTiB != null;
+  const [x, y, kind] = both ? [sa.usableTiB as number, sb.usableTiB as number, "Usable"] : [sa.rawTiB, sb.rawTiB, "Raw"];
+  if (Math.abs(x - y) >= 0.05) {
+    out.push(`${kind} storage: ${tb(x)} vs ${tb(y)} in ${vs} (${x > y ? "more" : "less"} capacity).`);
   }
   const skus = (o: HardwareOption) => new Set(o.scenario.clusters.flatMap((c) => c.models.map((m) => m.sku)));
   const mine = skus(option);
@@ -1223,7 +1433,11 @@ export function optionComparison(doc: ProposalDoc): OptionComparisonMetric[] {
     metric("Nodes", (o) => fmtInt(o.scenario.totals.nodes)),
     metric("CPU cores", (o) => fmtInt(o.scenario.totals.cores)),
     metric("Memory", (o) => `${fmtInt(o.scenario.totals.ramGiB)} GB`),
-    metric("Usable storage", (o) => tib(o.scenario.totals.ssdTiB + o.scenario.totals.hddTiB)),
+    metric("Usable storage", (o) => {
+      const st = storageOf(o.scenario);
+      return st.usableTiB != null ? tb(st.usableTiB) : "Not in export";
+    }),
+    metric("Raw storage", (o) => tb(storageOf(o.scenario).rawTiB)),
     metric("Node models", (o) => {
       const skus = [...new Set(o.scenario.clusters.flatMap((c) => c.models.map((m) => m.sku)))];
       return skus.join(", ") || "—";
@@ -1238,7 +1452,7 @@ export function optionComparison(doc: ProposalDoc): OptionComparisonMetric[] {
 // Helpers reused by the preview + exporters.
 export const proposalHelpers = {
   fmtInt,
-  tib,
+  tb,
   tibToTb,
   clusterSummaryLine,
 };

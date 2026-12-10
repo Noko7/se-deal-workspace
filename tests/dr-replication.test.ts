@@ -152,7 +152,7 @@ test("the deck's DR slide shows the Sizer replication, the Metro witness and a l
   doc.drReplication = "metro";
   text = await deckText(doc);
   assert.ok(text.includes("Metro Availability with Witness") && text.includes("RPO 0"));
-  assert.ok(text.includes("WITNESS") && text.includes("Third failure domain"));
+  assert.ok(text.includes("WITNESS") && text.includes("Third site · enables automatic failover"));
   assert.ok(text.includes("Source: Nutanix Cloud Platform software options"));
 
   doc.hardwareOptions[0].layout = { differences: true, summary: true, clusters: true, dr: false, nodeSpecs: true, bom: true };

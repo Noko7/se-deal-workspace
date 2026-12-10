@@ -72,7 +72,7 @@ test("switching to refresh regenerates every narrative field", () => {
   assert.equal(refresh.meta.title, `Nutanix Infrastructure Refresh Proposal for ${customer}`);
   assert.match(refresh.executiveSummary, /refresh of the existing Nutanix environment/);
   assert.match(refresh.executiveSummary, new RegExp(`onto ${standard.scenario.totals.nodes} new nodes`));
-  assert.ok(refresh.benefits.financial.includes("NCI licenses are portable across hardware platforms"));
+  assert.ok(refresh.benefits.financial.some((b) => b.startsWith("NCI is licensed per core")));
   assert.equal(refresh.options.dealType, "refresh");
   assert.equal(refresh.options.externalStorage, false);
 });

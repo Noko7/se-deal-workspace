@@ -31,6 +31,7 @@ import {
   optionTitle,
   storageOf,
   baseLabelOf,
+  baseLabelsOf,
   primaryBaseLine,
   lineScopeLabel,
 } from "./proposal-doc";
@@ -488,59 +489,73 @@ export async function exportProposalToPptx(
       valign: "top",
     });
 
+    // "Licensed as": one line per base platform ("NCI Ultimate", then
+    // "+ NCI-Edge Starter"), so a mixed design never breaks mid-name, and each
+    // entry is as tall as its lines. Text boxes are sized to their content
+    // because PowerPoint only applies shrink-to-fit once the text is edited.
     const asideX = MARGIN + 8.3;
     const asideW = CONTENT_W - 8.3;
-    const ENTRY_PITCH = 0.72; // title line 0.3 + terms line 0.3 + gap
+    const textX = asideX + 0.24;
+    const textW = asideW - 0.24;
     const shown = options.slice(0, 3);
-    const asideH = multiOption ? 0.3 + shown.length * ENTRY_PITCH : 2.0;
-    slide.addShape(SHAPE.rect, { x: asideX, y: BODY_TOP, w: 0.035, h: asideH, fill: { color: NUTANIX.purple }, line: { type: "none" } });
-    eyebrow(slide, "Licensed as", asideX + 0.24, BODY_TOP, asideW - 0.24);
-    if (multiOption) {
-      shown.forEach((o, i) => {
-        const lic = licensingOf(doc, o);
-        const y = BODY_TOP + 0.3 + i * ENTRY_PITCH;
-        slide.addText(
-          [
-            { text: `${optionTitle(o)}  `, options: { bold: true, color: NUTANIX.purple } },
-            { text: baseLabelOf(lic.lines, o.scenario) ?? basePlatformLabel(doc), options: { bold: true, color: NUTANIX.ink } },
-          ],
-          { x: asideX + 0.24, y, w: asideW - 0.24, h: 0.3, fontFace: NUTANIX_FONT.heading, fontSize: 13, valign: "middle", fit: "shrink" },
-        );
-        slide.addText(`${lic.termYears}-year subscription  ·  ${lic.supportTerm}`, {
-          x: asideX + 0.24,
-          y: y + 0.3,
-          w: asideW - 0.24,
-          h: 0.3,
-          fontFace: NUTANIX_FONT.body,
-          fontSize: 10,
-          color: NUTANIX.gray,
-          valign: "middle",
-          fit: "shrink",
-        });
+    const termsOf = (years: number, support: string) => `${years}-year subscription  ·  ${support}`;
+    // Characters per line at a font size, for Montserrat across textW.
+    const perLine = (pt: number, bold: boolean) => Math.floor(textW / ((pt / 72) * (bold ? 0.62 : 0.54)));
+    const linesFor = (text: string, pt: number, bold: boolean) => Math.max(1, Math.ceil(text.length / perLine(pt, bold)));
+    const lineH = (pt: number) => (pt / 72) * 1.25;
+
+    type Entry = { title: string | null; bases: string[]; terms: string };
+    const entries: Entry[] = multiOption
+      ? shown.map((o) => {
+          const lic = licensingOf(doc, o);
+          const bases = baseLabelsOf(lic.lines, o.scenario);
+          return { title: optionTitle(o), bases: bases.length ? bases : [basePlatformLabel(doc)], terms: termsOf(lic.termYears, lic.supportTerm) };
+        })
+      : [{ title: null, bases: (() => { const b = baseLabelsOf(doc.licensing.lines, doc.scenario); return b.length ? b : [basePlatformLabel(doc)]; })(), terms: termsOf(doc.licensing.termYears, doc.meta.supportTerm) }];
+
+    // Styles from roomiest to most compact; the first that fits above the
+    // figures below is used.
+    const limit = (multiOption ? 4.62 : 4.66) - 0.14;
+    const styles = multiOption
+      ? [
+          { title: 11, base: 13, terms: 9.5, gap: 0.14 },
+          { title: 10, base: 11.5, terms: 9, gap: 0.08 },
+          { title: 9, base: 10, terms: 8.5, gap: 0.04 },
+        ]
+      : [
+          { title: 0, base: 20, terms: 11, gap: 0 },
+          { title: 0, base: 16, terms: 10, gap: 0 },
+          { title: 0, base: 13, terms: 9.5, gap: 0 },
+        ];
+    const entryH = (e: Entry, st: (typeof styles)[number]) =>
+      (e.title ? lineH(st.title) + 0.02 : 0) +
+      e.bases.reduce((h, b, i) => h + linesFor(i ? `+ ${b}` : b, st.base, true) * lineH(st.base), 0) +
+      0.04 +
+      linesFor(e.terms, st.terms, false) * lineH(st.terms) +
+      st.gap;
+    const top = BODY_TOP + 0.32;
+    const style = styles.find((st) => top + entries.reduce((h, e) => h + entryH(e, st), 0) <= limit) ?? styles[styles.length - 1];
+    const contentH = entries.reduce((h, e) => h + entryH(e, style), 0);
+
+    slide.addShape(SHAPE.rect, { x: asideX, y: BODY_TOP, w: 0.035, h: 0.32 + contentH, fill: { color: NUTANIX.purple }, line: { type: "none" } });
+    eyebrow(slide, "Licensed as", textX, BODY_TOP, textW);
+    let y = top;
+    for (const e of entries) {
+      if (e.title) {
+        const h = lineH(style.title);
+        slide.addText(e.title, { x: textX, y, w: textW, h, fontFace: NUTANIX_FONT.heading, fontSize: style.title, bold: true, color: NUTANIX.purple, valign: "middle", margin: 0 });
+        y += h + 0.02;
+      }
+      e.bases.forEach((b, i) => {
+        const text = i ? `+ ${b}` : b;
+        const h = linesFor(text, style.base, true) * lineH(style.base);
+        slide.addText(text, { x: textX, y, w: textW, h, fontFace: NUTANIX_FONT.heading, fontSize: style.base, bold: true, color: NUTANIX.ink, valign: "top", margin: 0 });
+        y += h;
       });
-    } else {
-      slide.addText(basePlatformLabel(doc), {
-        x: asideX + 0.24,
-        y: BODY_TOP + 0.3,
-        w: asideW - 0.24,
-        h: 0.46,
-        fontFace: NUTANIX_FONT.heading,
-        fontSize: 20,
-        bold: true,
-        color: NUTANIX.ink,
-        valign: "middle",
-      });
-      slide.addText(`${doc.licensing.termYears}-year subscription term  ·  ${doc.meta.supportTerm}`, {
-        x: asideX + 0.24,
-        y: BODY_TOP + 0.8,
-        w: asideW - 0.24,
-        h: 0.5,
-        fontFace: NUTANIX_FONT.body,
-        fontSize: 11,
-        color: NUTANIX.gray,
-        lineSpacingMultiple: 1.2,
-        valign: "top",
-      });
+      y += 0.04;
+      const th = linesFor(e.terms, style.terms, false) * lineH(style.terms);
+      slide.addText(e.terms, { x: textX, y, w: textW, h: th, fontFace: NUTANIX_FONT.body, fontSize: style.terms, color: NUTANIX.gray, valign: "top", margin: 0 });
+      y += th + style.gap;
     }
 
     if (multiOption) {

@@ -276,12 +276,18 @@ export function primaryBaseLine(lines: LicenseLine[], scenario: ProposalScenario
 
 /** "NCI Ultimate", or "NCI Ultimate + NCI-Edge Starter" when clusters differ. */
 export function baseLabelOf(lines: LicenseLine[], scenario: ProposalScenario): string | null {
+  const labels = baseLabelsOf(lines, scenario);
+  return labels.length ? labels.join(" + ") : null;
+}
+
+/** Distinct base platforms, main one first: ["NCI Ultimate", "NCI-Edge Starter"]. */
+export function baseLabelsOf(lines: LicenseLine[], scenario: ProposalScenario): string[] {
   const primary = primaryBaseLine(lines, scenario);
-  if (!primary) return null;
+  if (!primary) return [];
   const labels = [primary, ...lines.filter((l) => isBasePlatform(l.product) && l !== primary)].map(
     (l) => `${LICENSE_CATALOG[l.product].label} ${l.tier}`,
   );
-  return [...new Set(labels)].join(" + ");
+  return [...new Set(labels)];
 }
 
 /**

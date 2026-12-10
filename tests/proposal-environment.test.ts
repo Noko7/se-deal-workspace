@@ -310,7 +310,7 @@ describe("migrationComparison", () => {
   it("computes the consolidation ratio from hosts to nodes", () => {
     const rows = migrationComparison(currentEnv(parsed), scenario({ nodes: 10, vmCount: 400 }));
     const cons = rows.find((r) => r.metric === "Consolidation");
-    assert.equal(cons?.delta, "2.4x fewer servers to run");
+    assert.equal(cons?.delta, "2.4 current hosts per new node");
   });
 
   it("states a larger proposed side honestly rather than spinning it", () => {

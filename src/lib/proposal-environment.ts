@@ -301,7 +301,7 @@ export function migrationComparison(env: CurrentEnvironment, scenario: ProposalS
       metric: "Consolidation",
       current: `${fmtInt(p.hosts)} hosts`,
       proposed: `${fmtInt(t.nodes)} nodes`,
-      delta: `${(p.hosts / t.nodes).toFixed(1)}x fewer servers to run`,
+      delta: `${(p.hosts / t.nodes).toFixed(1)} current hosts per new node`,
     });
   }
 

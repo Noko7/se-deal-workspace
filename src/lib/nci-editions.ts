@@ -220,7 +220,7 @@ export type SupportProgram = { name: string; ideal: string; rows: { label: strin
 export const SUPPORT_PROGRAMS: SupportProgram[] = [
   {
     name: "Production Support",
-    ideal: "24x7x365 priority call & case handling, next-business-day on-site service.",
+    ideal: "24x7x365 priority call & case handling, next-business-day hardware replacement.",
     rows: [
       { label: "Coverage", value: "24x7x365" },
       { label: "P1 response", value: "1 hour" },
@@ -231,7 +231,7 @@ export const SUPPORT_PROGRAMS: SupportProgram[] = [
   },
   {
     name: "Mission Critical Support",
-    ideal: "Faster response, direct access to senior engineers, and up to 4-hour on-site service.",
+    ideal: "Faster response, direct access to senior engineers, and 4-hour parts delivery where available.",
     rows: [
       { label: "Coverage", value: "24x7x365" },
       { label: "P1 response", value: "30 minutes" },

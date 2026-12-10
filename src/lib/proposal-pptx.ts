@@ -760,7 +760,7 @@ export async function exportProposalToPptx(
         slide.addText(
           [
             { text: "WITNESS", options: { bold: true, color: NUTANIX.purple, fontSize: 8, charSpacing: 1.2, breakLine: true } },
-            { text: "Third failure domain · automates failover", options: { color: NUTANIX.gray, fontSize: 9 } },
+            { text: "Third site · enables automatic failover", options: { color: NUTANIX.gray, fontSize: 9 } },
           ],
           { x: wx, y: rowY, w: 2.7, h: witnessH, fontFace: NUTANIX_FONT.body, align: "center", valign: "middle" },
         );

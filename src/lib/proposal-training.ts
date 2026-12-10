@@ -67,4 +67,4 @@ export const TRAINING_RESOURCES: { name: string; url: string; note: string }[] =
 ];
 
 export const TRAINING_CLOSING =
-  "Some knowledge transfer will be conducted by Nutanix Professional Services during service delivery. If you have any questions, just let us know.";
+  "Where Nutanix Professional Services is part of the engagement, knowledge transfer is included in service delivery. If you have any questions, just let us know.";

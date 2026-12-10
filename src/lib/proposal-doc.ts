@@ -798,7 +798,36 @@ type ProposalNarrative = {
 // field -- omit the clause rather than print a hole where a number should be.
 function failoverClause(scenario: ProposalScenario): string {
   const pct = scenario.clusters.find((c) => c.failover.nMinus1 != null)?.failover.nMinus1;
-  return pct == null ? "" : ` Retains ~${Math.round(pct)}% capacity after a single node failure.`;
+  // Sizer's figure is utilization with one node offline, not capacity kept.
+  // Past 100% the Configuration Review calls it out; no headline claim here.
+  if (pct == null || pct > 100) return "";
+  return ` Sized to run at about ${Math.round(pct)}% utilization with one node offline.`;
+}
+
+// Data reduction by edition: erasure coding is not in NCI Starter, and savings
+// depend on the data, so nothing here promises a ratio.
+function dataReductionBenefit(edition: EditionKey): string {
+  return edition === "Starter"
+    ? "Compression and deduplication included in NCI Starter; savings vary by data"
+    : `Compression, deduplication and erasure coding included in NCI ${edition}; savings vary by data`;
+}
+
+// Replication by edition: NearSync and Metro need Ultimate, or Pro with the
+// Advanced Replication add-on.
+function replicationBenefit(edition: EditionKey): string {
+  return edition === "Ultimate"
+    ? "Snapshots, async, NearSync and Metro replication included in NCI Ultimate"
+    : `Snapshots and async replication (RPO of 1 hour or more) included in NCI ${edition}`;
+}
+
+// What the design actually protects, from the Sizer export; never "every VM".
+function drProposedState(scenario: ProposalScenario): string {
+  const replicas = scenario.workloadVms?.replica ?? 0;
+  if (replicas > 0) return `DR sized for ${fmtInt(replicas)} replicated ${replicas === 1 ? "VM" : "VMs"}`;
+  const flowVms = (scenario.dr?.flows ?? []).reduce((n, f) => n + f.vms, 0);
+  if (flowVms > 0) return `DR sized for ${fmtInt(flowVms)} replicated ${flowVms === 1 ? "VM" : "VMs"}`;
+  if ((scenario.storage?.drReplicaTiB ?? 0) !== 0 || scenario.dr?.overhead) return "DR replica capacity included in the sizing";
+  return "DR replication not included in this sizing";
 }
 
 /** The generated proposal title for a deal type. */
@@ -839,6 +868,7 @@ export function proposalNarrative(
   const clusterLine = scenario.clusters.length === 1 ? "a single cluster" : `${t.clusters} clusters`;
   const usable = storagePhrase(scenario);
   const type: DealType = typeof dealType === "boolean" ? (dealType ? "externalStorage" : "new") : dealType;
+  const edition = detectEdition(scenario);
 
   if (type === "refresh") {
     return {
@@ -847,8 +877,8 @@ export function proposalNarrative(
         `${customer}: a refresh of the existing Nutanix environment onto ${fmtInt(t.nodes)} new nodes across ${clusterLine} -- ` +
         `${fmtInt(t.cores)} CPU cores, ${fmtInt(t.ramGiB)} GB memory, ${usable}.` +
         failoverClause(scenario) +
-        ` Subject to hardware compatibility, new nodes join the running cluster and older nodes are removed online, ` +
-        `so workloads, tools and operations carry forward on supported hardware with room to grow.`,
+        ` Subject to hardware and software compatibility, new nodes can be added to the running cluster and older ` +
+        `nodes removed while VMs keep running, so the platform and day-to-day operations stay the same.`,
       challengesIntro: "Current setup:",
       challenges: {
         technical: ["Existing nodes are aging and approaching end of support", "Limited CPU, memory and storage headroom for growth", "Older hardware may not support upcoming software releases"],
@@ -858,21 +888,21 @@ export function proposalNarrative(
       benefitsIntro: "Proposed design:",
       benefits: {
         technical: [
-          "Online Cluster Grow/Shrink adds new nodes and removes old ones",
+          "Nodes are added to and removed from the running cluster, subject to compatibility",
           "Heterogeneous Clusters run node generations side by side, per hardware compatibility",
-          "LCM keeps software and firmware current",
+          "LCM orchestrates software and firmware updates",
         ],
         operational: [
           "Same Nutanix operations the team runs today, managed in Prism Central",
-          "Workloads stay in place while the hardware underneath changes",
+          "VMs live-migrate off nodes before they are removed",
         ],
         financial: ["NCI licenses are portable across hardware platforms", "1 through 5-year term options"],
       },
       currentState: refreshCurrentState(environment) ?? ["Hardware approaching end of support", "Limited headroom for growth", "Software currency tied to aging hardware"],
       proposedState: [
         `${fmtInt(t.nodes)} new nodes, ${usable}`,
-        "Headroom for growth on supported hardware",
-        "Software and firmware kept current with LCM",
+        "Sized to the Sizer scenario on currently supported hardware",
+        "Software and firmware updates managed with LCM",
       ],
     };
   }
@@ -883,19 +913,19 @@ export function proposalNarrative(
       executiveSummary:
         `${customer}: ${fmtInt(t.nodes)} Nutanix compute nodes across ${clusterLine} running AHV, ` +
         `sized for ${fmtInt(t.cores)} CPU cores and ${fmtInt(t.ramGiB)} GB memory. Primary storage stays on the ` +
-        `existing ${storageVendor} array, connected over NVMe/TCP. Compute and storage scale independently, so ` +
-        `each is refreshed and sized on its own schedule.`,
+        `existing ${storageVendor} array, connected over NVMe/TCP. Compute and storage can be sized and ` +
+        `refreshed on separate schedules.`,
       challengesIntro: "Current setup:",
       challenges: {
-        technical: ["Compute refresh is tied to the storage array (and vice versa)", "Hypervisor licensing scales with compute", `${storageVendor} capacity is underutilized by the current stack`],
+        technical: ["Compute refresh is tied to the storage array (and vice versa)", "Hypervisor licensing scales with compute", "Storage and compute lifecycles do not line up"],
         operational: ["Compute and storage are managed in separate tools", "Manual work required for routine infrastructure tasks"],
         financial: ["Hypervisor and maintenance costs scale with node count", "Refresh cycles force a combined compute + storage buy"],
       },
       benefitsIntro: `Proposed design:`,
       benefits: {
-        technical: ["AHV runs on Nutanix compute against the external array over NVMe/TCP", "Compute and storage scale independently", "Existing array's data services stay in place"],
-        operational: ["Compute and VMs managed from one place in Prism", "Nodes added non-disruptively"],
-        financial: [`${storageVendor} investment reused, not replaced`, "AHV included -- no separate hypervisor license", "Subscription-term pricing"],
+        technical: ["AHV runs on Nutanix compute against the external array over NVMe/TCP", "Compute and storage scale independently", "Array data services stay on the array"],
+        operational: ["Compute and VMs managed from one place in Prism", "Compute nodes added to the running cluster"],
+        financial: [`${storageVendor} investment reused, not replaced`, "AHV included with NCI, no separate hypervisor license", "Subscription-term pricing"],
       },
       currentState: ["Compute and storage refresh locked together", "Hypervisor cost scales with every node", "Compute and storage cannot be sized independently"],
       proposedState: [
@@ -912,7 +942,7 @@ export function proposalNarrative(
       `${customer}: ${fmtInt(t.nodes)} nodes across ${clusterLine} on Nutanix Cloud Infrastructure (NCI) with AHV -- ` +
       `${fmtInt(t.cores)} CPU cores, ${fmtInt(t.ramGiB)} GB memory, ${usable}.` +
       failoverClause(scenario) +
-      ` One system for compute and storage; capacity is added by adding a node.`,
+      ` Compute and storage run on the same nodes, and capacity is expanded by adding nodes.`,
     challengesIntro: "Current setup:",
     challenges: {
       technical: ["Hardware is aging and approaching end of support", "Compute and storage are scaled separately", "DR/replication coverage is inconsistent across workloads"],
@@ -921,14 +951,18 @@ export function proposalNarrative(
     },
     benefitsIntro: "Proposed design:",
     benefits: {
-      technical: ["Upgrades and lifecycle management are one-click", "Compression, dedup, and erasure coding included, no add-on license", "Snapshots and async/sync DR included"],
-      operational: ["Entire estate managed from one place in Prism Central", "Capacity added by adding a node, no downtime"],
-      financial: ["Software consolidated under one NCI edition", "Subscription-term pricing"],
+      technical: [
+        "Upgrades and lifecycle management are one-click",
+        dataReductionBenefit(edition),
+        replicationBenefit(edition),
+      ],
+      operational: ["Clusters managed from Prism Central", "Capacity added by adding a node, no downtime"],
+      financial: ["NCI licensed per core on a subscription term", "Subscription-term pricing"],
     },
-    currentState: ["Limited headroom for growth", "Inconsistent DR/replication coverage", "Recovery time exceeds target"],
+    currentState: ["Limited headroom for growth", "Inconsistent DR/replication coverage", "Recovery depends on manual steps"],
     proposedState: [
       `${fmtInt(t.nodes)} nodes, ${usable}`,
-      "Every VM covered by DR/replication",
+      drProposedState(scenario),
       "Recovery time reduced",
     ],
   };
@@ -985,10 +1019,10 @@ export function composeExecutiveSummary(doc: ProposalDoc): string {
   };
   const tail =
     type === "externalStorage"
-      ? `Each keeps primary storage on the existing ${vendor} array over NVMe/TCP, so compute and storage scale independently.`
+      ? `Each keeps primary storage on the existing ${vendor} array over NVMe/TCP, so compute and storage can be sized separately.`
       : type === "refresh"
-        ? "Subject to hardware compatibility, new nodes join the running cluster and older nodes are removed online."
-        : "Each runs Nutanix Cloud Infrastructure (NCI) with AHV: one system for compute and storage, with capacity added a node at a time.";
+        ? "Subject to hardware and software compatibility, new nodes can be added to the running cluster and older nodes removed while VMs keep running."
+        : "Each runs Nutanix Cloud Infrastructure (NCI) with AHV: compute and storage on the same nodes, with capacity expanded by adding nodes.";
   const intro = `${doc.meta.customer}: ${options.length} hardware options, each sized for the same workload.`;
   return [today, intro, ...ordered.map(line), tail].filter(Boolean).join(" ");
 }

@@ -145,9 +145,9 @@ export const LICENSE_CATALOG: Record<LicenseProductKey, CatalogEntry> = {
     unit: "cores/vCPUs",
     tiers: ["Starter", "Pro", "Ultimate"],
     blurbs: {
-      Starter: "The fastest, easiest way to run Kubernetes on Nutanix",
-      Pro: "An enterprise-ready stack ready to take applications in a cluster to production",
-      Ultimate: "True fleet management for clusters running on premises, in the cloud, or anywhere",
+      Starter: "Kubernetes runtime and cluster lifecycle management on Nutanix",
+      Pro: "Adds the platform services for running production application clusters",
+      Ultimate: "Multi-cluster fleet management across on-premises and supported public cloud clusters",
     },
   },
   // Licensed per usable TiB, deployed self-managed on-prem or as SaaS.
@@ -190,9 +190,9 @@ export const LICENSE_CATALOG: Record<LicenseProductKey, CatalogEntry> = {
     unit: "VMs",
     tiers: ["Starter", "Pro", "Ultimate"],
     blurbs: {
-      Starter: "Gain back the control and visibility of AHV and ESXi virtual environments by implementing Infrastructure AIOps",
+      Starter: "Monitoring, capacity planning and operations analytics for AHV and ESXi environments",
       Pro: "Self-service automation and advanced service monitoring for on-premises and public cloud, with cost control",
-      Ultimate: "Tailored platform services from the marketplace console, with governance and security compliance at cloud scale",
+      Ultimate: "Adds marketplace-based self-service with governance and security compliance reporting",
     },
   },
 };

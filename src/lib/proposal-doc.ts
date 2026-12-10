@@ -896,7 +896,7 @@ export function proposalNarrative(
           "Same Nutanix operations the team runs today, managed in Prism Central",
           "VMs live-migrate off nodes before they are removed",
         ],
-        financial: ["NCI is licensed per core, not per node, so licenses can move to supported replacement hardware per Nutanix license terms", "1 through 5-year term options"],
+        financial: ["NCI licenses are portable across hardware platforms", "1 through 5-year term options"],
       },
       currentState: refreshCurrentState(environment) ?? ["Hardware approaching end of support", "Limited headroom for growth", "Software currency tied to aging hardware"],
       proposedState: [
@@ -925,7 +925,7 @@ export function proposalNarrative(
       benefits: {
         technical: ["AHV runs on Nutanix compute against the external array over NVMe/TCP", "Compute and storage scale independently", "Array data services stay on the array"],
         operational: ["Compute and VMs managed from one place in Prism", "Compute nodes added to the running cluster"],
-        financial: [`${storageVendor} array reused, subject to Nutanix compatibility for the model and firmware`, "AHV included with NCI, no separate hypervisor license", "Subscription-term pricing"],
+        financial: [`${storageVendor} investment reused, not replaced`, "AHV included with NCI, no separate hypervisor license", "Subscription-term pricing"],
       },
       currentState: ["Compute and storage refresh locked together", "Hypervisor cost scales with every node", "Compute and storage cannot be sized independently"],
       proposedState: [
@@ -952,18 +952,18 @@ export function proposalNarrative(
     benefitsIntro: "Proposed design:",
     benefits: {
       technical: [
-        "LCM orchestrates software and firmware upgrades from Prism",
+        "Upgrades and lifecycle management are one-click",
         dataReductionBenefit(edition),
         replicationBenefit(edition),
       ],
-      operational: ["Clusters managed from Prism Central", "Nodes added to a running cluster while VMs stay online"],
+      operational: ["Clusters managed from Prism Central", "Capacity added by adding a node, no downtime"],
       financial: ["NCI licensed per core on a subscription term", "Subscription-term pricing"],
     },
     currentState: ["Limited headroom for growth", "Inconsistent DR/replication coverage", "Recovery depends on manual steps"],
     proposedState: [
       `${fmtInt(t.nodes)} nodes, ${usable}`,
       drProposedState(scenario),
-      "Snapshots and replication set per protection policy",
+      "Recovery time reduced",
     ],
   };
 }

@@ -17,17 +17,15 @@ export const HARDWARE_IMAGES: Record<string, string> = {
   "NX-8170A-G10": "/hardware/nx-8170a-g10-front.png",
 };
 
-// The NX-8000 G10 rear renders are blank or stand-ins, so those models borrow
-// the NX-1175S G10 rear until real artwork replaces them.
-const NX_1175S_G10_REAR = "/hardware/nx-1175s-g10-rear.png";
+// Rear renders. The NX-8170 G10 rear is dedicated artwork. The pack's NX-8150,
+// NX-8155AS and NX-8170A rear renders are blank (rack ears only), so those
+// models show no rear diagram until real artwork replaces them; no model
+// borrows another's rear.
 export const HARDWARE_IMAGES_REAR: Record<string, string> = {
-  "NX-1175S-G10": NX_1175S_G10_REAR,
+  "NX-1175S-G10": "/hardware/nx-1175s-g10-rear.png",
   "NX-3035-G10": "/hardware/nx-3035-g10-rear.png",
   "NX-3060S-G10": "/hardware/nx-3060s-g10-rear.png",
-  "NX-8150-G10": NX_1175S_G10_REAR,
-  "NX-8155AS-G10": NX_1175S_G10_REAR,
-  "NX-8170-G10": NX_1175S_G10_REAR,
-  "NX-8170A-G10": NX_1175S_G10_REAR,
+  "NX-8170-G10": "/hardware/nx-8170-g10-rear.png",
 };
 
 // Platform reference for the entire Nutanix NX line (G7 through G10). Every value
